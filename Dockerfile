@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
     xvfb \
     openbox \
@@ -41,9 +41,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     hydra \
     john \
     sqlmap \
-    nikto \
     git \
     python3 \
+    python3-venv \
+    python3-tk \
+    xclip \
+    xsel \
+    wmctrl \
     librsvg2-bin \
     && rm -rf /var/lib/apt/lists/*
 
