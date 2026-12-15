@@ -147,8 +147,13 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const autoStartedRef = useRef(false);
+
   useEffect(() => {
-    if (!operator) return;
+    if (!operator) {
+      autoStartedRef.current = false;
+      return;
+    }
     const token = getSiteAuthToken();
     if (!token) return;
 
@@ -159,7 +164,13 @@ export default function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
         if (!active || !data) return;
-        if (data.status) setLinuxStatus(data.status);
+        if (data.status) {
+          setLinuxStatus(data.status);
+          if (!data.status.running && !autoStartedRef.current) {
+            autoStartedRef.current = true;
+            void handleStartKaliIso(false);
+          }
+        }
         if (data.frame) {
           setLinuxFrame((prev) => pickNewerFrame(prev, data.frame ?? null));
           lastWsFrameAtRef.current = Date.now();

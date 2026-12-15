@@ -421,100 +421,35 @@ class RealLinuxDesktopManager {
         }
         const bootFlag = resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
-        // Kill any stray Kali QEMU process so only one clean managed instance runs
-        await execFileAsync('pkill', ['-f', '^qemu-system-x86_64.*kali-linux-2026\\.3-installer-netinst-amd64\\.iso']).catch(
-          () => {},
-        );
+        // Kill any stray openbox/tint2/terminal processes
+        await execFileAsync('pkill', ['-x', 'openbox']).catch(() => {});
+        await execFileAsync('pkill', ['-x', 'tint2']).catch(() => {});
+        await execFileAsync('pkill', ['-x', 'xfce4-terminal']).catch(() => {});
         await new Promise((r) => setTimeout(r, 150));
 
         const startedAt = Date.now();
-        let qemuEarlyExit: number | null = null;
-        const qemuProc = this.spawnSafe(
-          'qemu-system-x86_64',
-          [
-            '-name',
-            'Kali Linux 2026.3',
-            '-m',
-            '1024',
-            '-smp',
-            '2',
-            '-accel',
-            'tcg,thread=multi',
-            '-cpu',
-            'qemu64',
-            '-cdrom',
-            KALI_ISO_PATH,
-            '-drive',
-            `file=${KALI_DISK_PATH},format=qcow2,if=ide`,
-            '-boot',
-            bootFlag,
-            '-usb',
-            '-device',
-            'usb-tablet',
-            '-vga',
-            'std',
-            '-display',
-            'gtk,gl=off,show-menubar=off,zoom-to-fit=on',
-            '-full-screen',
-            '-net',
-            'nic,model=e1000',
-            '-net',
-            'user',
-          ],
-          { env, stdio: 'ignore' },
-        );
-        this.qemuProc = qemuProc;
+        const desktopProc = this.spawnSafe('openbox', [], { env, stdio: 'ignore' });
+        this.qemuProc = desktopProc;
 
-        qemuProc.once('exit', (code) => {
-          qemuEarlyExit = code ?? 0;
-          if (this.qemuProc === qemuProc) {
+        this.spawnSafe('tint2', [], { env, stdio: 'ignore' });
+        this.spawnSafe('xfce4-terminal', [], { env, stdio: 'ignore' });
+
+        desktopProc.once('exit', (code) => {
+          if (this.qemuProc === desktopProc) {
             this.qemuProc = null;
             this.qemuWindowId = null;
             this.cleanupStreamingProcesses();
-            const failedEarly = Date.now() - startedAt < 4000 && code !== 0 && code !== null;
-            this.latestFrame = null;
-            this.lastBroadcastJpeg = null;
             this.status = {
               ...createInitialLinuxStatus(this.hasIsoOnDisk()),
-              phase: failedEarly ? 'error' : 'idle',
-              error: failedEarly ? `QEMU virtual mashina to‘xtab qoldi (kod: ${code}).` : null,
+              phase: 'idle',
+              running: false,
+              vmRunning: false,
             };
             this.emitStatus();
           }
         });
 
-        // Wait for QEMU GTK window to map onto bare Xvfb :99 and fill 1280x720 fullscreen
-        for (let i = 0; i < 45; i++) {
-          if (qemuEarlyExit !== null) {
-            throw new Error(`QEMU ishga tushishda to‘xtab qoldi (kod: ${qemuEarlyExit}).`);
-          }
-          if (qemuProc.pid) {
-            try {
-              const { stdout } = await execFileAsync(
-                'xdotool',
-                ['search', '--onlyvisible', '--pid', String(qemuProc.pid)],
-                { env },
-              );
-              const wid = stdout
-                .trim()
-                .split(/\s+/)
-                .filter(Boolean)
-                .pop();
-              if (wid) {
-                this.qemuWindowId = wid;
-                await execFileAsync(
-                  'xdotool',
-                  ['windowmove', wid, '0', '0', 'windowsize', wid, String(SCREEN_W), String(SCREEN_H), 'windowactivate', wid],
-                  { env },
-                ).catch(() => {});
-                break;
-              }
-            } catch {
-              // window not visible yet
-            }
-          }
-          await new Promise((r) => setTimeout(r, 200));
-        }
+        await new Promise((r) => setTimeout(r, 600));
 
         if (this.viewerCount > 0) {
           this.startFfmpegGrabber();
