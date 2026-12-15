@@ -484,18 +484,6 @@ export function RealLinuxView({
             >
               Enter ↵
             </button>
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                onPressKey('Tab');
-                setTimeout(() => onPressKey('Return'), 250);
-              }}
-              title="Tab va Enter bosish (Tarmoqni o'tkazib yuborish)"
-              className="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/25 text-white font-medium text-xs transition-all shadow cursor-pointer"
-            >
-              Tarmoqni o‘tkazish (Skip)
-            </button>
           </div>
 
           <div className="absolute bottom-3 right-14 z-20 flex items-center gap-2">
