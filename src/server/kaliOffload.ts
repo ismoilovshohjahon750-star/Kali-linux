@@ -23,6 +23,8 @@ export interface KaliVmSummary {
   isoPath: string;
   isoPresent: boolean;
   isoSizeBytes: number;
+  partSizeBytes?: number;
+  downloading?: boolean;
   running: boolean;
   pid: number | null;
 }
@@ -36,7 +38,7 @@ export interface KaliOffloadStatus {
   candidates: KaliLocalFileCandidate[];
 }
 
-export const KALI_ISO_PATH = '/root/Downloads/kali-linux-2026.3-installer-netinst-amd64.iso';
+export const KALI_ISO_PATH = '/root/Downloads/windows8.iso';
 
 function readMemInfoMb(): { totalRamMb: number; availableRamMb: number } {
   try {
@@ -113,7 +115,7 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
   return candidates;
 }
 
-const KALI_QEMU_REGEX = '^qemu-system-x86_64.*kali-linux-2026\\.3-installer-netinst-amd64\\.iso';
+const KALI_QEMU_REGEX = '^qemu-system-x86_64.*windows8\\.iso';
 const COREPLUS_QEMU_REGEX = '^qemu-system-x86_64.*CorePlus-current\\.iso';
 
 async function findRunningPid(pattern: string): Promise<number | null> {
@@ -139,14 +141,28 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
 
   let isoPresent = false;
   let isoSizeBytes = 0;
+  let partSizeBytes = 0;
+  let downloading = false;
   try {
     if (fs.existsSync(KALI_ISO_PATH)) {
       const st = fs.statSync(KALI_ISO_PATH);
       isoPresent = st.isFile() && st.size > 100 * 1024 * 1024;
       isoSizeBytes = st.size;
+    } else {
+      const partPath = `${KALI_ISO_PATH}.part`;
+      if (fs.existsSync(partPath)) {
+        partSizeBytes = fs.statSync(partPath).size;
+      }
     }
   } catch {
     // ignore
+  }
+
+  try {
+    const pgrep = await execAsync('pgrep -f "windows8\\.iso\\.part" || true');
+    downloading = Boolean(pgrep.stdout.trim());
+  } catch {
+    downloading = false;
   }
 
   return {
@@ -158,6 +174,8 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
       isoPath: KALI_ISO_PATH,
       isoPresent,
       isoSizeBytes,
+      partSizeBytes,
+      downloading,
       running: kaliPid !== null,
       pid: kaliPid,
     },
@@ -257,23 +275,16 @@ export async function optimizeKaliLightweight(): Promise<{
   return { freedBytes, stoppedLegacyVm, status };
 }
 
-export const KALI_DISK_PATH = '/root/VM/kali-disk.qcow2';
+export const KALI_DISK_PATH = '/root/VM/win8-disk.qcow2';
 export const KALI_ISO_URL =
-  'https://kali.download/base-images/kali-2026.3/kali-linux-2026.3-installer-netinst-amd64.iso';
-export const KALI_ISO_SHA256 = '0dd3e70f2e0b092286b29355450bc79a034a13fb1d5b4bf83c297149115258cd';
+  'https://archive.org/download/win-8.1-english-x-64_202505/Win8.1_English_x64.iso';
 
 export function cleanTemplateDesktopShell(): void {
   const stalePaths = [
     '/root/Desktop/terminal.desktop',
     '/root/Desktop/chromium.desktop',
-    '/root/Desktop/Kali-ISO-VM.desktop',
-    '/root/Desktop/README_Zorin.txt',
+    '/root/Desktop/Win8-VM.desktop',
     '/root/Desktop/README_Kali.txt',
-    '/root/Desktop/files.desktop',
-    '/root/Desktop/mousepad.desktop',
-    '/root/Desktop/galculator.desktop',
-    '/root/.config/zorin-start.desktop',
-    '/root/.config/kali-start.desktop',
   ];
   for (const p of stalePaths) {
     try {
@@ -310,6 +321,34 @@ export async function ensureQemuInstalled(): Promise<void> {
   return qemuInstallPromise;
 }
 
+export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadStatus> {
+  fs.mkdirSync('/root/Downloads', { recursive: true });
+  fs.mkdirSync('/root/VM', { recursive: true });
+  cleanTemplateDesktopShell();
+
+  const tmpPath = `${KALI_ISO_PATH}.part`;
+  const isDownloading = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
+    .then((r) => Boolean(r.stdout.trim()))
+    .catch(() => false);
+
+  const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024;
+  if (!exists && !isDownloading) {
+    exec(
+      `nohup bash -c "curl -fL --retry 5 --retry-delay 2 --connect-timeout 20 -C - -o '${tmpPath}' '${KALI_ISO_URL}' && mv '${tmpPath}' '${KALI_ISO_PATH}'" > /root/Downloads/download.log 2>&1 &`,
+    );
+  }
+
+  try {
+    if (!fs.existsSync(KALI_DISK_PATH)) {
+      await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '16G']).catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+
+  return getKaliOffloadStatus();
+}
+
 export async function ensureKaliIsoDownloaded(): Promise<KaliOffloadStatus> {
   if (isoDownloadPromise) return isoDownloadPromise;
 
@@ -319,20 +358,53 @@ export async function ensureKaliIsoDownloaded(): Promise<KaliOffloadStatus> {
       fs.mkdirSync('/root/VM', { recursive: true });
       cleanTemplateDesktopShell();
 
-      const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 700 * 1024 * 1024;
+      // Clean up old Kali ISO or stale corrupt part files if present
+      const oldKaliIso = '/root/Downloads/kali-linux-2026.3-installer-netinst-amd64.iso';
+      if (fs.existsSync(oldKaliIso)) {
+        fs.rmSync(oldKaliIso, { force: true });
+      }
+
+      const tmpPath = `${KALI_ISO_PATH}.part`;
+      const isDownloading = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
+        .then((r) => Boolean(r.stdout.trim()))
+        .catch(() => false);
+
+      if (!isDownloading && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size < 1024 * 1024) {
+        fs.rmSync(tmpPath, { force: true });
+      }
+
+      const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024;
       if (!exists) {
-        const tmpPath = `${KALI_ISO_PATH}.part`;
-        await execAsync(
-          `curl -fsSL --retry 2 --connect-timeout 15 --max-time 240 -o '${tmpPath}' '${KALI_ISO_URL}' && echo '${KALI_ISO_SHA256}  ${tmpPath}' | sha256sum -c - && mv '${tmpPath}' '${KALI_ISO_PATH}'`,
-          { timeout: 260000 },
-        );
+        if (!isDownloading) {
+          await execAsync(
+            `curl -fsSL -C - --retry 5 --retry-delay 2 --connect-timeout 30 --max-time 1800 -o '${tmpPath}' '${KALI_ISO_URL}' && mv '${tmpPath}' '${KALI_ISO_PATH}'`,
+            { timeout: 1900000 },
+          );
+        } else {
+          // Wait for the active background download to finish or promote
+          for (let i = 0; i < 3600; i++) {
+            if (fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024) {
+              break;
+            }
+            const stillActive = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
+              .then((r) => Boolean(r.stdout.trim()))
+              .catch(() => false);
+            if (!stillActive) {
+              if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 500 * 1024 * 1024) {
+                fs.renameSync(tmpPath, KALI_ISO_PATH);
+              }
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
       }
 
       await ensureQemuInstalled().catch(() => {});
 
       try {
         if (!fs.existsSync(KALI_DISK_PATH)) {
-          await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '8G']).catch(() => {});
+          await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '16G']).catch(() => {});
         }
       } catch {
         // ignore

@@ -13,6 +13,7 @@ import {
   KALI_ISO_URL,
   cleanTemplateDesktopShell,
   ensureKaliIsoDownloaded,
+  triggerKaliIsoDownloadBackground,
   getKaliOffloadStatus,
   optimizeKaliLightweight,
   readKaliFileForOffload,
@@ -405,7 +406,7 @@ async function startServer() {
 
   app.post('/api/linux/vm/download-kali', async (_req, res) => {
     try {
-      const status = await ensureKaliIsoDownloaded();
+      const status = await triggerKaliIsoDownloadBackground();
       res.json({ ok: true, status });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -414,7 +415,7 @@ async function startServer() {
 
   app.get('/api/linux/vm/download-iso', (_req, res) => {
     if (fs.existsSync(KALI_ISO_PATH)) {
-      res.download(KALI_ISO_PATH, 'kali-linux-2026.3-installer-netinst-amd64.iso');
+      res.download(KALI_ISO_PATH, 'windows8.iso');
       return;
     }
     res.redirect(302, KALI_ISO_URL);

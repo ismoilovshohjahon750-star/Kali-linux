@@ -353,20 +353,20 @@ class RealLinuxDesktopManager {
         this.status = {
           ...this.status,
           phase: 'installing',
-          stageText: 'Kali Linux 2026.3 ISO fayli tekshirilmoqda...',
+          stageText: 'Windows 8 ISO fayli tekshirilmoqda...',
         };
         this.emitStatus();
 
         await ensureKaliIsoDownloaded();
         if (!this.hasIsoOnDisk()) {
-          throw new Error('Kali Linux 2026.3 ISO fayli topilmadi yoki to‘liq yuklanmadi.');
+          throw new Error('Windows 8 ISO fayli topilmadi yoki to‘liq yuklanmadi.');
         }
 
         this.status = {
           ...this.status,
           isoReady: true,
           phase: 'installing',
-          stageText: 'Haqiqiy Kali Linux ISO o‘rnatish jarayoni ishga tushirilmoqda...',
+          stageText: 'Windows 8 virtual mashinasi ishga tushirilmoqda...',
         };
         this.emitStatus();
 
@@ -410,7 +410,7 @@ class RealLinuxDesktopManager {
         const env = this.env();
         await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], { env }).catch(() => {});
 
-        // Determine whether Kali has already been installed onto qcow2 disk or should boot ISO installer
+        // Determine whether Windows has already been installed onto qcow2 disk or should boot ISO installer
         let diskSizeBytes = 0;
         try {
           if (fs.existsSync(KALI_DISK_PATH)) {
@@ -421,8 +421,8 @@ class RealLinuxDesktopManager {
         }
         const bootFlag = resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
-        // Kill any stray Kali QEMU process so only one clean managed instance runs
-        await execFileAsync('pkill', ['-f', '^qemu-system-x86_64.*kali-linux-2026\\.3-installer-netinst-amd64\\.iso']).catch(
+        // Kill any stray Windows QEMU process so only one clean managed instance runs
+        await execFileAsync('pkill', ['-f', '^qemu-system-x86_64.*windows8\\.iso']).catch(
           () => {},
         );
         await new Promise((r) => setTimeout(r, 150));
@@ -433,9 +433,9 @@ class RealLinuxDesktopManager {
           'qemu-system-x86_64',
           [
             '-name',
-            'Kali Linux 2026.3',
+            'Windows 8 x64',
             '-m',
-            '1024',
+            '2048',
             '-smp',
             '2',
             '-accel',

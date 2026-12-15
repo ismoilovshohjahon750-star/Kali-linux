@@ -405,14 +405,14 @@ export function RealLinuxView({
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label="Kali Linux ISO Screen"
+      aria-label="Windows 8 ISO Screen"
       className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
     >
       {!showLauncher && frame?.data ? (
         <>
           <img
             src={`data:${frame.mimeType};base64,${frame.data}`}
-            alt="Kali Linux 2026.3 ISO live display"
+            alt="Windows 8.1 x64 ISO live display"
             draggable={false}
             decoding="async"
             style={{
@@ -545,12 +545,12 @@ export function RealLinuxView({
         <div className="w-full max-w-md px-6 py-10 flex flex-col items-center text-center gap-6">
           <div className="space-y-2">
             <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-white text-balance">
-              Kali Linux
+              Windows 8
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
-              kali-linux-2026.3-installer-netinst-amd64.iso
+              windows8.iso
               <span aria-hidden="true"> · </span>
-              <span className="font-mono-tabular">712 MB</span>
+              <span className="font-mono-tabular">4.02 GB</span>
             </p>
           </div>
 
@@ -561,7 +561,7 @@ export function RealLinuxView({
                 <span>O‘rnatish jarayoni boshlandi...</span>
               </div>
               <p className="text-xs text-slate-400">
-                {status.stageText || 'Haqiqiy Kali Linux ISO muhiti tayyorlanmoqda...'}
+                {status.stageText || 'Haqiqiy Windows 8 ISO muhiti tayyorlanmoqda...'}
               </p>
             </div>
           ) : status.error ? (
