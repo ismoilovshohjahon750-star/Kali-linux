@@ -474,6 +474,30 @@ export function RealLinuxView({
             </div>
           )}
 
+          <div className="absolute bottom-3 left-3 z-20 flex items-center gap-2">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onPressKey('Return')}
+              title="Enter tugmasini yuborish (Davom etish)"
+              className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all shadow-[0_4px_12px_rgba(14,165,233,0.3)] cursor-pointer"
+            >
+              Enter ↵
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onPressKey('Tab');
+                setTimeout(() => onPressKey('Return'), 250);
+              }}
+              title="Tab va Enter bosish (Tarmoqni o'tkazib yuborish)"
+              className="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-white/25 text-white font-medium text-xs transition-all shadow cursor-pointer"
+            >
+              Tarmoqni o‘tkazish (Skip)
+            </button>
+          </div>
+
           <div className="absolute bottom-3 right-14 z-20 flex items-center gap-2">
             <button
               type="button"
