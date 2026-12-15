@@ -138,6 +138,55 @@
         }
       },
       "required": ["ownerUid", "title", "content", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "KaliFile": {
+      "title": "Offloaded Kali Linux File",
+      "description": "Kali Linux workspace file moved to Firestore cloud storage so local container stays lightweight",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Owner Firebase UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Original filename on Kali Linux",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "originalPath": {
+          "type": "string",
+          "description": "Original POSIX path inside /root",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "content": {
+          "type": "string",
+          "description": "UTF-8 file contents stored in Firestore",
+          "minLength": 1,
+          "maxLength": 65536
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "Byte length of the offloaded file"
+        },
+        "offloadedFromLocal": {
+          "type": "boolean",
+          "description": "Whether the local Kali copy was removed after upload"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "fileName", "originalPath", "content", "sizeBytes", "offloadedFromLocal", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -152,6 +201,10 @@
     "/users/{userId}/notes/{noteId}": {
       "schema": { "$ref": "#/entities/UserNote" },
       "description": "Personal saved prompts and task notes belonging to the owning user"
+    },
+    "/users/{userId}/kaliFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/KaliFile" },
+      "description": "Kali Linux workspace files offloaded to Firestore to keep the Linux environment lightweight"
     }
   }
 }

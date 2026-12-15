@@ -49,6 +49,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     xsel \
     wmctrl \
     librsvg2-bin \
+    qemu-system-x86 \
+    qemu-system-gui \
+    qemu-utils \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

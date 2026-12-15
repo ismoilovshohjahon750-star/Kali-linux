@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
+import { Loader2, Mic, MicOff, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import {
   mapClientPointToScreen,
+  shouldShowCenteredStartButton,
   type LinuxDesktopStatus,
   type RealAgentFrame,
 } from '../desktop/bridge.ts';
@@ -29,7 +30,9 @@ interface AudioPacket {
 interface RealLinuxViewProps {
   status: LinuxDesktopStatus;
   frame: RealAgentFrame | null;
+  starting?: boolean;
   allowRotate?: boolean;
+  onStart: () => void;
   onClickAt: (x: number, y: number, button: 'left' | 'right' | 'double') => void;
   onScrollAt: (x: number, y: number, deltaY: number) => void;
   onTypeText: (text: string, enter: boolean) => void;
@@ -61,7 +64,9 @@ const SPECIAL_KEY_MAP: Record<string, string> = {
 export function RealLinuxView({
   status,
   frame,
+  starting = false,
   allowRotate = true,
+  onStart,
   onClickAt,
   onScrollAt,
   onTypeText,
@@ -329,6 +334,17 @@ export function RealLinuxView({
     };
   }, []);
 
+  const hadFrameRef = useRef(false);
+  useEffect(() => {
+    const hasFrame = Boolean(frame?.data);
+    if (hasFrame && !hadFrameRef.current) {
+      containerRef.current?.focus({ preventScroll: true });
+    }
+    hadFrameRef.current = hasFrame;
+  }, [frame?.data]);
+
+  const showLauncher = shouldShowCenteredStartButton(status, Boolean(frame?.data));
+  const isInstalling = starting || status.phase === 'installing';
   const screenW = frame?.width || status.screenWidth || 1280;
   const screenH = frame?.height || status.screenHeight || 720;
 
@@ -389,14 +405,14 @@ export function RealLinuxView({
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label="Linux Desktop Screen"
-      className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden focus:outline-none"
+      aria-label="Kali Linux ISO Screen"
+      className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
     >
-      {frame?.data ? (
+      {!showLauncher && frame?.data ? (
         <>
           <img
             src={`data:${frame.mimeType};base64,${frame.data}`}
-            alt="Kali Linux X11 desktop live stream"
+            alt="Kali Linux 2026.3 ISO live display"
             draggable={false}
             decoding="async"
             style={{
@@ -464,12 +480,12 @@ export function RealLinuxView({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void handleToggleMic()}
               aria-pressed={micEnabled}
-              aria-label={micEnabled ? 'Kali Linux mikrofonini o‘chirish' : 'Telefon/PC mikrofonini Kali Linux ga ulash'}
-              title={micEnabled ? 'Mikrofon yoqilgan (o‘chirish)' : 'Mikrofonni Kali Linux ga ulash'}
+              aria-label={micEnabled ? 'Mikrofonni o‘chirish' : 'Mikrofonni ulash'}
+              title={micEnabled ? 'Mikrofon yoqilgan' : 'Mikrofonni ulash'}
               className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
                 micEnabled
-                  ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
-                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+                  ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100'
+                  : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
               }`}
             >
               {micEnabled ? (
@@ -484,12 +500,12 @@ export function RealLinuxView({
               onMouseDown={(e) => e.preventDefault()}
               onClick={handleToggleSpeaker}
               aria-pressed={speakerEnabled}
-              aria-label={speakerEnabled ? 'Kali Linux ovozini o‘chirish' : 'Kali Linux ovozini yoqish'}
-              title={speakerEnabled ? 'Ovoz yoqilgan (o‘chirish)' : 'Kali Linux ovozini eshitish'}
+              aria-label={speakerEnabled ? 'Ovozni o‘chirish' : 'Ovozni yoqish'}
+              title={speakerEnabled ? 'Ovoz yoqilgan' : 'Ovozni eshitish'}
               className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
                 speakerEnabled
-                  ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
-                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+                  ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100'
+                  : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
               }`}
             >
               {speakerEnabled ? (
@@ -514,23 +530,51 @@ export function RealLinuxView({
           />
         </>
       ) : (
-        <div className="text-center space-y-2.5 p-6 max-w-md">
-          <div className="text-sm font-medium text-slate-200">
-            {status.error ? 'Kali Linux X11 xatoligi' : 'Kali Linux ishga tushmoqda...'}
+        <div className="w-full max-w-md px-6 py-10 flex flex-col items-center text-center gap-6">
+          <div className="space-y-2">
+            <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-white text-balance">
+              Kali Linux
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-400">
+              kali-linux-2026.3-installer-netinst-amd64.iso
+              <span aria-hidden="true"> · </span>
+              <span className="font-mono-tabular">712 MB</span>
+            </p>
           </div>
-          {status.error && (
-            <>
-              <p className="text-xs text-slate-400 break-words">{status.error}</p>
-              {onRetry && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 transition-colors cursor-pointer"
-                >
-                  Qayta urinish
-                </button>
-              )}
-            </>
+
+          {isInstalling ? (
+            <div className="w-full max-w-xs space-y-3" role="status" aria-live="polite">
+              <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
+                <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
+                <span>O‘rnatish jarayoni boshlandi...</span>
+              </div>
+              <p className="text-xs text-slate-400">
+                {status.stageText || 'Haqiqiy Kali Linux ISO muhiti tayyorlanmoqda...'}
+              </p>
+            </div>
+          ) : status.error ? (
+            <div className="space-y-4 w-full">
+              <p role="alert" className="text-xs text-rose-200 bg-rose-500/15 border border-rose-400/35 rounded-xl px-4 py-3 break-words">
+                {status.error}
+              </p>
+              <button
+                type="button"
+                onClick={onRetry || onStart}
+                className="inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 whitespace-nowrap"
+              >
+                <RotateCcw className="w-4 h-4" strokeWidth={2} />
+                <span>Qayta boshlash</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onStart}
+              className="inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-semibold text-base transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 shadow-[0_8px_30px_rgba(14,165,233,0.28)] whitespace-nowrap"
+            >
+              <Play className="w-4 h-4 fill-current" strokeWidth={2} />
+              <span>Boshlash</span>
+            </button>
           )}
         </div>
       )}

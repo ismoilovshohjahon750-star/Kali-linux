@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { LogOut, User } from 'lucide-react';
+import { Cloud, LogOut, Square, User } from 'lucide-react';
+import { KaliCloudOffloadModal } from './components/KaliCloudOffloadModal.tsx';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { RealLinuxView } from './components/RealLinuxView.tsx';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
@@ -37,6 +38,8 @@ export default function App() {
     createInitialLinuxStatus(),
   );
   const [linuxFrame, setLinuxFrame] = useState<RealAgentFrame | null>(null);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [startingVm, setStartingVm] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
@@ -129,7 +132,13 @@ export default function App() {
         frame?: RealAgentFrame | null;
       } | null) => {
         if (!data) return;
-        if (data.status) setLinuxStatus(data.status);
+        if (data.status) {
+          setLinuxStatus(data.status);
+          if (!data.status.running && data.status.phase !== 'running') {
+            setLinuxFrame(null);
+            return;
+          }
+        }
         if (data.frame) {
           setLinuxFrame((prev) => pickNewerFrame(prev, data.frame ?? null));
           lastWsFrameAtRef.current = Date.now();
@@ -188,7 +197,11 @@ export default function App() {
               setLinuxFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
               lastWsFrameAtRef.current = Date.now();
             } else if (msg.type === 'linux_status' && msg.status) {
-              setLinuxStatus(msg.status as LinuxDesktopStatus);
+              const next = msg.status as LinuxDesktopStatus;
+              setLinuxStatus(next);
+              if (!next.running && next.phase !== 'running') {
+                setLinuxFrame(null);
+              }
             } else if (msg.type === 'linux_audio' && typeof msg.data === 'string') {
               linuxAudioHandlerRef.current?.({
                 sampleRate: Number(msg.sampleRate || 24000),
@@ -240,6 +253,57 @@ export default function App() {
     };
   }, [operator, syncLinuxFrame]);
 
+  const handleStartKaliIso = useCallback(async (forceIsoBoot = false) => {
+    if (startingVm) return;
+    setStartingVm(true);
+    setLinuxStatus((prev) => ({
+      ...prev,
+      phase: 'installing',
+      stageText: 'Virtual mashina va Kali ISO tayyorlanmoqda...',
+      error: null,
+    }));
+    try {
+      const res = await authFetch('/api/linux/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceIsoBoot }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        status?: LinuxDesktopStatus;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || 'Kali Linux ISO ni ishga tushirib bo‘lmadi.');
+      }
+      if (data?.status) {
+        setLinuxStatus(data.status);
+      }
+      syncLinuxFrame();
+    } catch (err) {
+      setLinuxStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        running: false,
+        stageText: null,
+        error: (err as Error)?.message || 'Kali Linux ISO ishga tushishda xatolik.',
+      }));
+    } finally {
+      setStartingVm(false);
+    }
+  }, [startingVm, syncLinuxFrame]);
+
+  const handleStopKaliIso = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/linux/stop', { method: 'POST' });
+      const data = (await res.json().catch(() => null)) as { status?: LinuxDesktopStatus } | null;
+      setLinuxFrame(null);
+      setLinuxStatus(data?.status ?? createInitialLinuxStatus());
+    } catch {
+      setLinuxFrame(null);
+      setLinuxStatus(createInitialLinuxStatus());
+    }
+  }, []);
+
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -283,17 +347,36 @@ export default function App() {
         }}
         className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 overflow-x-auto overflow-y-hidden no-scrollbar touch-pan-x touch-scroll-x shrink-0"
       >
-        <div className="h-full min-w-full w-max px-2.5 sm:px-4 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-xs text-white/80 shrink-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border border-cyan-300/35">
-              <User className="w-3.5 h-3.5 text-white/85" strokeWidth={1.75} />
-              <span className="font-medium text-white truncate max-w-[160px]">
-                {operator.fullName}
-              </span>
+        <div className="h-full min-w-full w-max px-3 sm:px-5 flex items-center justify-between gap-8">
+          <div className="flex items-center gap-2 text-xs text-white/85 whitespace-nowrap shrink-0">
+            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" strokeWidth={1.75} />
+            <span className="font-medium text-white truncate max-w-[180px]">
+              {operator.fullName}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {linuxStatus.running && (
+              <button
+                type="button"
+                onClick={() => void handleStopKaliIso()}
+                aria-label="Kali VM ni to‘xtatish"
+                className={LIQUID_PILL_BTN}
+              >
+                <Square className="w-3 h-3 text-rose-300 relative z-10" strokeWidth={2} />
+                <span className="relative z-10 whitespace-nowrap">To‘xtatish</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCloudModalOpen(true)}
+              aria-label="Bulut Xotira"
+              title="Fayllarni bulutga o‘tkazish va keshni tozalash"
+              className={LIQUID_PILL_BTN}
+            >
+              <Cloud className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />
+              <span className="relative z-10 whitespace-nowrap">Bulut Xotira</span>
+            </button>
             <button
               type="button"
               onClick={handleLogout}
@@ -302,7 +385,7 @@ export default function App() {
               className={LIQUID_PILL_BTN}
             >
               <LogOut className="w-3.5 h-3.5 text-white/90 relative z-10" strokeWidth={1.75} />
-              <span className="relative z-10">Chiqish</span>
+              <span className="relative z-10 whitespace-nowrap">Chiqish</span>
             </button>
           </div>
         </div>
@@ -312,7 +395,9 @@ export default function App() {
         <RealLinuxView
           status={linuxStatus}
           frame={linuxFrame}
+          starting={startingVm}
           allowRotate={true}
+          onStart={() => void handleStartKaliIso(false)}
           onClickAt={(x, y, button) => sendWs({ type: 'user:linux_click', x, y, button })}
           onScrollAt={(x, y, deltaY) => sendWs({ type: 'user:linux_scroll', x, y, deltaY })}
           onTypeText={(text, enter) => sendWs({ type: 'user:linux_type', text, enter })}
@@ -323,16 +408,20 @@ export default function App() {
           onSpeakerToggle={(enabled) => sendWs({ type: 'user:linux_audio_subscribe', enabled })}
           onMicStateChange={(enabled) => sendWs({ type: 'user:linux_mic_state', enabled })}
           onMicAudio={(data) => sendWs({ type: 'user:linux_mic_audio', data })}
-          onRetry={() => {
-            void authFetch('/api/linux/restart', { method: 'POST' })
-              .then((r) => (r.ok ? r.json() : null))
-              .then((data: { status?: LinuxDesktopStatus } | null) => {
-                if (data?.status) setLinuxStatus(data.status);
-              })
-              .catch(() => {});
-          }}
+          onRetry={() => void handleStartKaliIso(false)}
         />
       </main>
+
+      <KaliCloudOffloadModal
+        open={cloudModalOpen}
+        operatorEmail={operator.email}
+        operatorName={operator.fullName}
+        onVmStarted={() => {
+          setCloudModalOpen(false);
+          syncLinuxFrame();
+        }}
+        onClose={() => setCloudModalOpen(false)}
+      />
     </div>
   );
 }

@@ -12,7 +12,9 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -26,6 +28,10 @@ import type {
   UserPersonalizationSettings,
   WorkspaceNoteItem,
 } from './desktop/authTypes.ts';
+import {
+  KALI_FILE_DOC_MAX_CHARS,
+  makeKaliFileDocId,
+} from './utils/kaliOffloadLogic.ts';
 
 export const ALLOWED_OPERATOR_EMAILS = [
   'husniddinbohodirov22@gmail.com',
@@ -384,5 +390,133 @@ export async function deleteUserNoteFromFirestore(uid: string, noteId: string): 
     await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, notePath);
+  }
+}
+
+export interface KaliCloudFileItem {
+  id: string;
+  fileName: string;
+  originalPath: string;
+  content: string;
+  sizeBytes: number;
+  offloadedFromLocal: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function ensureUserProfileDocForCloud(
+  uid: string,
+  email: string,
+  fullName: string,
+): Promise<void> {
+  const userPath = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        email: email.trim().toLowerCase(),
+        fullName: (fullName || 'Kali Operator').trim().slice(0, 80),
+        preferredTarget: 'linux',
+        language: 'uz',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export async function listKaliFilesFromFirestore(uid: string): Promise<KaliCloudFileItem[]> {
+  const filesPath = `users/${uid}/kaliFiles`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'kaliFiles'),
+      where('ownerUid', '==', uid),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    const items: KaliCloudFileItem[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        fileName: String(data.fileName || ''),
+        originalPath: String(data.originalPath || ''),
+        content: String(data.content || ''),
+        sizeBytes: Number(data.sizeBytes || 0),
+        offloadedFromLocal: Boolean(data.offloadedFromLocal),
+        createdAt: timestampToIso(data.createdAt),
+        updatedAt: timestampToIso(data.updatedAt),
+      };
+    });
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, filesPath);
+  }
+}
+
+export async function saveKaliFileToFirestore(
+  uid: string,
+  email: string,
+  fullName: string,
+  file: {
+    fileName: string;
+    originalPath: string;
+    content: string;
+    sizeBytes: number;
+    offloadedFromLocal: boolean;
+  },
+): Promise<string> {
+  await ensureUserProfileDocForCloud(uid, email, fullName);
+  const fileId = makeKaliFileDocId(file.originalPath);
+  const filePath = `users/${uid}/kaliFiles/${fileId}`;
+  const fileRef = doc(db, 'users', uid, 'kaliFiles', fileId);
+
+  const safeContent = file.content.slice(0, KALI_FILE_DOC_MAX_CHARS);
+  const safeSize = Math.max(
+    0,
+    Math.min(KALI_FILE_DOC_MAX_CHARS, Math.round(file.sizeBytes || safeContent.length)),
+  );
+  const safeName = file.fileName.trim().slice(0, 120) || 'kali-file';
+  const safeOrigPath = file.originalPath.trim().slice(0, 240);
+
+  try {
+    const existing = await getDoc(fileRef);
+    if (!existing.exists()) {
+      await setDoc(fileRef, {
+        ownerUid: uid,
+        fileName: safeName,
+        originalPath: safeOrigPath,
+        content: safeContent,
+        sizeBytes: safeSize,
+        offloadedFromLocal: Boolean(file.offloadedFromLocal),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(fileRef, {
+        fileName: safeName,
+        originalPath: safeOrigPath,
+        content: safeContent,
+        sizeBytes: safeSize,
+        offloadedFromLocal: Boolean(file.offloadedFromLocal),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return fileId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, filePath);
+  }
+}
+
+export async function deleteKaliFileFromFirestore(uid: string, fileId: string): Promise<void> {
+  const filePath = `users/${uid}/kaliFiles/${fileId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'kaliFiles', fileId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, filePath);
   }
 }

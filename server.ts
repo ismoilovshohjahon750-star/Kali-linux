@@ -8,6 +8,17 @@ import { shouldSendToWsClient, type ExecutionTarget } from './src/desktop/bridge
 import type { AppId } from './src/desktop/types.ts';
 import { desktopStore } from './src/server/desktopStore.ts';
 import { ensureDriveSeeded, makeWinDir } from './src/server/filesystem.ts';
+import {
+  KALI_ISO_PATH,
+  KALI_ISO_URL,
+  cleanTemplateDesktopShell,
+  ensureKaliIsoDownloaded,
+  getKaliOffloadStatus,
+  optimizeKaliLightweight,
+  readKaliFileForOffload,
+  removeLocalKaliFile,
+  restoreKaliFileFromCloud,
+} from './src/server/kaliOffload.ts';
 import { realLinuxDesktop } from './src/server/realLinuxDesktop.ts';
 import { realWin10Bridge } from './src/server/realWin10Bridge.ts';
 import { renderDesktopPngBase64 } from './src/server/screenshot.ts';
@@ -301,9 +312,6 @@ async function startServer() {
   });
 
   app.get('/api/linux/status', (_req, res) => {
-    if (!realLinuxDesktop.getStatus().running) {
-      void realLinuxDesktop.ensureStarted();
-    }
     res.json({
       status: realLinuxDesktop.getStatus(),
       frame: realLinuxDesktop.getLatestFrame(),
@@ -317,9 +325,99 @@ async function startServer() {
     });
   });
 
-  app.post('/api/linux/restart', async (_req, res) => {
-    const status = await realLinuxDesktop.restart();
+  app.post('/api/linux/start', async (req, res) => {
+    try {
+      const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
+      const status = await realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot });
+      res.json({ status });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/stop', (_req, res) => {
+    const status = realLinuxDesktop.shutdown();
     res.json({ status });
+  });
+
+  app.post('/api/linux/restart', async (req, res) => {
+    const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
+    const status = await realLinuxDesktop.restart(forceIsoBoot);
+    res.json({ status });
+  });
+
+  app.get('/api/linux/offload/status', async (_req, res) => {
+    try {
+      res.json(await getKaliOffloadStatus());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/offload/read', (req, res) => {
+    try {
+      const filePath = String(req.body?.filePath || '');
+      res.json(readKaliFileForOffload(filePath));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/offload/remove-local', async (req, res) => {
+    try {
+      const filePath = String(req.body?.filePath || '');
+      const status = await removeLocalKaliFile(filePath);
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/offload/restore', async (req, res) => {
+    try {
+      const originalPath = String(req.body?.originalPath || '');
+      const content = String(req.body?.content ?? '');
+      const status = await restoreKaliFileFromCloud(originalPath, content);
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/offload/optimize', async (_req, res) => {
+    try {
+      res.json(await optimizeKaliLightweight());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/vm/start-kali', async (req, res) => {
+    try {
+      const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
+      await realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot });
+      const status = await getKaliOffloadStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/vm/download-kali', async (_req, res) => {
+    try {
+      const status = await ensureKaliIsoDownloaded();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/linux/vm/download-iso', (_req, res) => {
+    if (fs.existsSync(KALI_ISO_PATH)) {
+      res.download(KALI_ISO_PATH, 'kali-linux-2026.3-installer-netinst-amd64.iso');
+      return;
+    }
+    res.redirect(302, KALI_ISO_URL);
   });
 
   app.post('/api/desktop/input', async (req, res) => {
@@ -886,7 +984,6 @@ async function startServer() {
             case 'user:linux_stream_subscribe':
               if (msg.enabled) {
                 linuxStreamClients.add(ws);
-                void realLinuxDesktop.ensureStarted();
                 ws.send(
                   JSON.stringify({
                     type: 'linux_status',
@@ -945,9 +1042,9 @@ async function startServer() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kali Linux server running on http://0.0.0.0:${PORT}`);
+    console.log(`Kali Linux ISO server running on http://0.0.0.0:${PORT}`);
     realWin10Bridge.setExecutionTarget('linux');
-    void realLinuxDesktop.ensureStarted();
+    cleanTemplateDesktopShell();
   });
 }
 

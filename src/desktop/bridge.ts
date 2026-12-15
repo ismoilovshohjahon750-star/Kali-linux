@@ -36,9 +36,15 @@ export interface RealAgentFrame {
   screenRegions?: RemoteScreenRegion[];
 }
 
+export type LinuxBootPhase = 'idle' | 'installing' | 'running' | 'error';
+
 export interface LinuxDesktopStatus {
   available: boolean;
   running: boolean;
+  phase?: LinuxBootPhase;
+  stageText?: string | null;
+  isoReady?: boolean;
+  vmRunning?: boolean;
   display: string;
   osName: string;
   screenWidth: number;
@@ -84,12 +90,36 @@ export function isWinLockShortcut(key: string, metaKey: boolean, ctrlKey: boolea
   return (metaKey && !ctrlKey && !altKey) || (ctrlKey && altKey && !metaKey);
 }
 
-export function createInitialLinuxStatus(): LinuxDesktopStatus {
+export const INSTALLED_DISK_MIN_BYTES = 64 * 1024 * 1024;
+
+export function resolveQemuBootOrder(
+  diskSizeBytes: number,
+  forceIsoBoot = false,
+): 'once=d' | 'order=cd' {
+  if (forceIsoBoot || !Number.isFinite(diskSizeBytes) || diskSizeBytes < INSTALLED_DISK_MIN_BYTES) {
+    return 'once=d';
+  }
+  return 'order=cd';
+}
+
+export function shouldShowCenteredStartButton(
+  status: Pick<LinuxDesktopStatus, 'phase' | 'running'>,
+  hasFrame: boolean,
+): boolean {
+  if (hasFrame && status.running) return false;
+  return status.phase !== 'running' && !status.running;
+}
+
+export function createInitialLinuxStatus(isoReady = false): LinuxDesktopStatus {
   return {
-    available: false,
+    available: true,
     running: false,
+    phase: 'idle',
+    stageText: null,
+    isoReady,
+    vmRunning: false,
     display: ':99',
-    osName: 'Kali Linux (Debian 12 · XFCE 4.18)',
+    osName: 'Kali Linux 2026.3 ISO',
     screenWidth: 1280,
     screenHeight: 720,
     fps: 0,

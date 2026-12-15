@@ -133,6 +133,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidKaliFile(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'fileName',
+          'originalPath',
+          'content',
+          'sizeBytes',
+          'offloadedFromLocal',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'fileName',
+          'originalPath',
+          'content',
+          'sizeBytes',
+          'offloadedFromLocal',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.fileName is string &&
+        data.fileName.size() >= 1 &&
+        data.fileName.size() <= 120 &&
+        data.originalPath is string &&
+        data.originalPath.size() >= 1 &&
+        data.originalPath.size() <= 240 &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 65536 &&
+        data.sizeBytes is int &&
+        data.sizeBytes >= 0 &&
+        data.sizeBytes <= 65536 &&
+        data.offloadedFromLocal is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       // Strictly isolate PII per owner; never allow collection-wide list queries
@@ -218,6 +258,38 @@ service cloud.firestore {
           ]);
 
         allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+      }
+
+      match /kaliFiles/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(fileId) &&
+          isOwner(userId) &&
+          isValidKaliFile(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(fileId) &&
+          isOwner(userId) &&
+          isValidKaliFile(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fileName',
+            'originalPath',
+            'content',
+            'sizeBytes',
+            'offloadedFromLocal',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
       }
     }
   }
