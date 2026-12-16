@@ -129,9 +129,12 @@ export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048)
 }
 
 /**
- * Builds ordered QEMU launch profiles using AHCI/SATA (prevents Windows 8.1 Setup 0xE0000100)
- * and disk-backed memory-backend-file on low-RAM containers (e.g. Railway 723 MB RAM) so Windows
- * Setup receives >= 1280 MB RAM without triggering Linux cgroup OOM kills.
+ * Builds ordered QEMU launch profiles tuned for Windows 8.1 under QEMU TCG:
+ * - Intel Westmere CPU (fixes Windows 8.1 32-bit black-screen hangs seen on generic qemu64 while keeping full x64 support)
+ * - AHCI/SATA with aio=threads (prevents 0xE0000100 ATAPI timeouts and main-loop I/O stalls)
+ * - On low-RAM containers (e.g. Railway 723 MB RAM): 1024M disk-backed RAM with discard-data=on
+ *   (avoids MiZeroPageThread cgroup thrashing on 1280M while still meeting Windows 8.1 x86's 1 GB requirement)
+ *   and single-vCPU TCG (tb-size=96) to eliminate MTTCG boot deadlocks and save host RAM.
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
   const ramBackingPath = opts.ramBackingPath || WIN8_RAM_BACKING_PATH;
@@ -141,15 +144,16 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
   const primaryRam = useDiskBacked
     ? isX64Iso
       ? 1536
-      : 1280
+      : 1024
     : computeSafeGuestRamMb(opts.availableRamMb, 2048);
   const fallbackRam = useDiskBacked
     ? primaryRam
     : Math.max(1024, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
   const minimalRam = useDiskBacked ? 1024 : Math.max(512, Math.min(1024, primaryRam));
 
-  const smp = Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
-  const tbSizeMb = useDiskBacked ? 64 : 128;
+  // Single vCPU on tight TCG containers avoids Windows 8.1 32-bit MTTCG boot deadlocks and saves ~100 MB host RAM
+  const smp = useDiskBacked ? 1 : Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
+  const tcgAccel = useDiskBacked ? 'tcg,tb-size=96' : 'tcg,thread=multi,tb-size=128';
 
   const cdBootIndex = opts.bootFlag === 'once=d' ? 1 : 2;
   const hdBootIndex = opts.bootFlag === 'once=d' ? 2 : 1;
@@ -160,7 +164,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
           '-m',
           String(ramMb),
           '-object',
-          `memory-backend-file,id=ram0,size=${ramMb}M,mem-path=${ramBackingPath},share=on`,
+          `memory-backend-file,id=ram0,size=${ramMb}M,mem-path=${ramBackingPath},share=on,discard-data=on`,
           '-machine',
           'pc,memory-backend=ram0',
         ]
@@ -174,11 +178,11 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     '-device',
     'ahci,id=ahci',
     '-drive',
-    `id=disk0,file=${opts.diskPath},if=none,format=qcow2,cache=writeback`,
+    `id=disk0,file=${opts.diskPath},if=none,format=qcow2,cache=writeback,aio=threads`,
     '-device',
     `ide-hd,drive=disk0,bus=ahci.0,bootindex=${hdBootIndex}`,
     '-drive',
-    `id=cd0,file=${opts.isoPath},if=none,media=cdrom,readonly=on`,
+    `id=cd0,file=${opts.isoPath},if=none,media=cdrom,readonly=on,aio=threads`,
     '-device',
     `ide-cd,drive=cd0,bus=ahci.1,bootindex=${cdBootIndex}`,
     '-usb',
@@ -186,7 +190,6 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     'usb-tablet',
     '-vga',
     'std',
-    '-full-screen',
   ];
 
   const legacyIdeStorageArgs = [
@@ -197,7 +200,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     '-cdrom',
     opts.isoPath,
     '-drive',
-    `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback`,
+    `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback,aio=threads`,
     '-boot',
     opts.bootFlag,
     '-usb',
@@ -205,7 +208,6 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     'usb-tablet',
     '-vga',
     'std',
-    '-full-screen',
   ];
 
   const gtkEnv: Record<string, string> = {
@@ -235,9 +237,9 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         '-smp',
         String(smp),
         '-accel',
-        `tcg,thread=multi,tb-size=${tbSizeMb}`,
+        tcgAccel,
         '-cpu',
-        'qemu64,+cx16,+lahf_lm,+popcnt,+sse4.1,+sse4.2',
+        'Westmere',
         '-display',
         'gtk,gl=off,show-menubar=off,zoom-to-fit=on',
         '-netdev',
@@ -258,9 +260,9 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         '-smp',
         String(smp),
         '-accel',
-        `tcg,thread=multi,tb-size=${tbSizeMb}`,
+        tcgAccel,
         '-cpu',
-        'qemu64,+cx16,+lahf_lm',
+        'Westmere',
         '-display',
         'sdl,gl=off',
         '-netdev',
@@ -284,9 +286,9 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         '-accel',
         'tcg,tb-size=64',
         '-cpu',
-        'qemu64,+cx16,+lahf_lm',
+        'core2duo',
         '-display',
-        'gtk,gl=off',
+        'gtk,gl=off,show-menubar=off,zoom-to-fit=on',
         '-nic',
         'none',
       ],

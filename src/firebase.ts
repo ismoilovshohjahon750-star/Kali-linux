@@ -14,6 +14,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
   onSnapshot,
   query,
@@ -21,6 +22,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  type Firestore,
   type Timestamp,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -47,7 +49,23 @@ export function isAllowedOperatorEmail(email?: string | null): boolean {
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function initFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = initFirestoreClient();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -314,7 +332,11 @@ export function subscribeToUserNotes(
   onError?: (err: Error) => void,
 ): () => void {
   const notesPath = `users/${uid}/notes`;
-  const q = query(collection(db, 'users', uid, 'notes'), where('ownerUid', '==', uid));
+  const q = query(
+    collection(db, 'users', uid, 'notes'),
+    where('ownerUid', '==', uid),
+    limit(50),
+  );
   return onSnapshot(
     q,
     (snapshot) => {

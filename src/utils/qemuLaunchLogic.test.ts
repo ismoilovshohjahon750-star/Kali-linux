@@ -72,7 +72,7 @@ test('shouldUseDiskBackedRam activates on Railway 723MB containers and stays off
   assert.equal(shouldUseDiskBackedRam(4096), false);
 });
 
-test('buildQemuLaunchProfiles uses disk-backed memory-backend-file and tb-size=64 on Railway 723MB RAM', () => {
+test('buildQemuLaunchProfiles uses Westmere CPU, 1024M disk-backed RAM + discard-data=on, and single-core TCG on Railway 723MB RAM', () => {
   const x86Profiles = buildQemuLaunchProfiles({
     isoPath: '/root/Downloads/windows8.iso',
     diskPath: '/root/VM/win8-disk.qcow2',
@@ -83,15 +83,18 @@ test('buildQemuLaunchProfiles uses disk-backed memory-backend-file and tb-size=6
   });
   assert.equal(x86Profiles.length, 3);
   assert.equal(x86Profiles[0].label, 'gtk-ahci-primary');
-  assert.equal(x86Profiles[0].ramMb, 1280);
+  assert.equal(x86Profiles[0].ramMb, 1024);
   assert.equal(x86Profiles[0].diskBackedRam, true);
   assert.ok(
     x86Profiles[0].args.includes(
-      `memory-backend-file,id=ram0,size=1280M,mem-path=${WIN8_RAM_BACKING_PATH},share=on`,
+      `memory-backend-file,id=ram0,size=1024M,mem-path=${WIN8_RAM_BACKING_PATH},share=on,discard-data=on`,
     ),
   );
   assert.ok(x86Profiles[0].args.includes('pc,memory-backend=ram0'));
-  assert.ok(x86Profiles[0].args.includes('tcg,thread=multi,tb-size=64'));
+  assert.ok(x86Profiles[0].args.includes('tcg,tb-size=96'));
+  assert.ok(x86Profiles[0].args.includes('Westmere'));
+  assert.ok(!x86Profiles[0].args.includes('-full-screen'));
+  assert.equal(x86Profiles[0].args[x86Profiles[0].args.indexOf('-smp') + 1], '1');
   assert.equal(x86Profiles[1].diskBackedRam, true);
   assert.equal(x86Profiles[2].diskBackedRam, false);
   assert.equal(x86Profiles[2].ramMb, 1024);
@@ -108,7 +111,7 @@ test('buildQemuLaunchProfiles uses disk-backed memory-backend-file and tb-size=6
   assert.equal(x64Profiles[0].ramMb, 1536);
   assert.ok(
     x64Profiles[0].args.includes(
-      `memory-backend-file,id=ram0,size=1536M,mem-path=${WIN8_RAM_BACKING_PATH},share=on`,
+      `memory-backend-file,id=ram0,size=1536M,mem-path=${WIN8_RAM_BACKING_PATH},share=on,discard-data=on`,
     ),
   );
 });
@@ -129,6 +132,7 @@ test('buildQemuLaunchProfiles uses fast in-RAM 2048M + AHCI on >= 2560MB hosts w
   assert.ok(isoBoot[0].args.includes('ide-cd,drive=cd0,bus=ahci.1,bootindex=1'));
   assert.ok(isoBoot[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=2'));
   assert.ok(isoBoot[0].args.includes('tcg,thread=multi,tb-size=128'));
+  assert.ok(isoBoot[0].args.includes('Westmere'));
   assert.equal(isoBoot[1].displayBackend, 'sdl');
   assert.equal(isoBoot[2].label, 'gtk-minimal-safe');
 

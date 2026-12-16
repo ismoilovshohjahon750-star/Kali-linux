@@ -71,6 +71,7 @@ class RealLinuxDesktopManager {
   private installCorePromise: Promise<boolean> | null = null;
   private aptQueue: Promise<unknown> = Promise.resolve();
   private isoDownloadWatcher: ReturnType<typeof setInterval> | null = null;
+  private windowFitWatchdog: ReturnType<typeof setInterval> | null = null;
 
   private hasIsoOnDisk(): boolean {
     try {
@@ -381,10 +382,61 @@ class RealLinuxDesktopManager {
   private async focusQemuWindow(): Promise<void> {
     if (!this.qemuWindowId) return;
     try {
-      await execFileAsync('xdotool', ['windowactivate', this.qemuWindowId], { env: this.env() });
+      await execFileAsync('xdotool', ['windowfocus', this.qemuWindowId], { env: this.env() });
     } catch {
       // ignore if window already focused or closed
     }
+  }
+
+  private async fitAndFocusQemuWindow(wid: string, envOverride?: NodeJS.ProcessEnv): Promise<void> {
+    const env = envOverride ?? this.env();
+    try {
+      await execFileAsync(
+        'xdotool',
+        ['windowmove', wid, '0', '0', 'windowsize', wid, String(SCREEN_W), String(SCREEN_H)],
+        { env },
+      );
+    } catch {
+      // ignore transient X11 errors
+    }
+    try {
+      await execFileAsync('xdotool', ['windowfocus', wid], { env });
+    } catch {
+      // ignore
+    }
+  }
+
+  private clearWindowFitWatchdog(): void {
+    if (this.windowFitWatchdog) {
+      clearInterval(this.windowFitWatchdog);
+      this.windowFitWatchdog = null;
+    }
+  }
+
+  private startWindowFitWatchdog(): void {
+    this.clearWindowFitWatchdog();
+    this.windowFitWatchdog = setInterval(() => {
+      if (!this.status.running || !this.qemuProc || this.qemuProc.exitCode !== null) {
+        this.clearWindowFitWatchdog();
+        return;
+      }
+      const wid = this.qemuWindowId;
+      if (!wid) return;
+      void execFileAsync('xdotool', ['getwindowgeometry', wid], { env: this.env() })
+        .then(({ stdout }) => {
+          const match = stdout.match(/Geometry:\s+(\d+)x(\d+)/);
+          const posMatch = stdout.match(/Position:\s+(-?\d+),(-?\d+)/);
+          const w = match ? Number(match[1]) : 0;
+          const h = match ? Number(match[2]) : 0;
+          const x = posMatch ? Number(posMatch[1]) : 0;
+          const y = posMatch ? Number(posMatch[2]) : 0;
+          if (w !== SCREEN_W || h !== SCREEN_H || x !== 0 || y !== 0) {
+            return this.fitAndFocusQemuWindow(wid);
+          }
+        })
+        .catch(() => {});
+    }, 3500);
+    this.windowFitWatchdog.unref?.();
   }
 
   private async stopLegacyDesktopShellProcesses(): Promise<void> {
@@ -594,6 +646,7 @@ class RealLinuxDesktopManager {
             if (this.qemuProc === qemuProc) {
               this.qemuProc = null;
               this.qemuWindowId = null;
+              this.clearWindowFitWatchdog();
               this.cleanupStreamingProcesses();
               this.cleanupRamBackingFile();
               const failedEarly = Date.now() - startedAt < 4000 && code !== 0 && code !== null;
@@ -643,22 +696,7 @@ class RealLinuxDesktopManager {
                 if (wid) {
                   this.qemuWindowId = wid;
                   mappedWindow = true;
-                  await execFileAsync(
-                    'xdotool',
-                    [
-                      'windowmove',
-                      wid,
-                      '0',
-                      '0',
-                      'windowsize',
-                      wid,
-                      String(SCREEN_W),
-                      String(SCREEN_H),
-                      'windowactivate',
-                      wid,
-                    ],
-                    { env: qemuEnv },
-                  ).catch(() => {});
+                  await this.fitAndFocusQemuWindow(wid, qemuEnv);
                   break;
                 }
               } catch {
@@ -703,9 +741,10 @@ class RealLinuxDesktopManager {
         };
         this.emitStatus();
 
+        this.startWindowFitWatchdog();
         await this.captureScreenshotFrame(true).catch(() => {});
         if (bootFlag === 'once=d') {
-          for (const delay of [1600, 3200]) {
+          for (const delay of [2000, 4200]) {
             setTimeout(() => {
               if (this.status.running) {
                 void this.focusQemuWindow()
@@ -996,6 +1035,7 @@ class RealLinuxDesktopManager {
   }
 
   private cleanupAllProcesses(): void {
+    this.clearWindowFitWatchdog();
     this.cleanupStreamingProcesses();
     const q = this.qemuProc;
     this.qemuProc = null;

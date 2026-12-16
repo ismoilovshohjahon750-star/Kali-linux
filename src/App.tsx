@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Cloud, LogOut, Square, User } from 'lucide-react';
+import { Cloud, LogOut, RotateCcw, Square, User } from 'lucide-react';
 import { KaliCloudOffloadModal } from './components/KaliCloudOffloadModal.tsx';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { RealLinuxView } from './components/RealLinuxView.tsx';
@@ -315,6 +315,47 @@ export default function App() {
     }
   }, []);
 
+  const handleRestartKaliIso = useCallback(async () => {
+    if (startingVm) return;
+    setStartingVm(true);
+    setLinuxFrame(null);
+    setLinuxStatus((prev) => ({
+      ...prev,
+      running: false,
+      phase: 'installing',
+      stageText: 'Windows 8 virtual mashinasi qayta ishga tushirilmoqda...',
+      error: null,
+    }));
+    try {
+      const res = await authFetch('/api/linux/restart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceIsoBoot: false }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        status?: LinuxDesktopStatus;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || 'Virtual mashinani qayta ishga tushirib bo‘lmadi.');
+      }
+      if (data?.status) {
+        setLinuxStatus(data.status);
+      }
+      syncLinuxFrame();
+    } catch (err) {
+      setLinuxStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        running: false,
+        stageText: null,
+        error: (err as Error)?.message || 'Qayta ishga tushirishda xatolik.',
+      }));
+    } finally {
+      setStartingVm(false);
+    }
+  }, [startingVm, syncLinuxFrame]);
+
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -368,15 +409,28 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {linuxStatus.running && (
-              <button
-                type="button"
-                onClick={() => void handleStopKaliIso()}
-                aria-label="Kali VM ni to‘xtatish"
-                className={LIQUID_PILL_BTN}
-              >
-                <Square className="w-3 h-3 text-rose-300 relative z-10" strokeWidth={2} />
-                <span className="relative z-10 whitespace-nowrap">To‘xtatish</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleRestartKaliIso()}
+                  disabled={startingVm}
+                  aria-label="Windows 8 VM ni qayta ishga tushirish"
+                  title="Virtual mashinani qayta ishga tushirish"
+                  className={LIQUID_PILL_BTN}
+                >
+                  <RotateCcw className="w-3 h-3 text-sky-300 relative z-10" strokeWidth={2} />
+                  <span className="relative z-10 whitespace-nowrap">Qayta yuklash</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleStopKaliIso()}
+                  aria-label="Windows 8 VM ni to‘xtatish"
+                  className={LIQUID_PILL_BTN}
+                >
+                  <Square className="w-3 h-3 text-rose-300 relative z-10" strokeWidth={2} />
+                  <span className="relative z-10 whitespace-nowrap">To‘xtatish</span>
+                </button>
+              </>
             )}
             <button
               type="button"
