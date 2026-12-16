@@ -151,6 +151,18 @@ test('buildQemuLaunchProfiles supports direct pre-installed disk boot with isoPa
   assert.equal(directIde[0].label, 'gtk-ide-primary');
   assert.ok(directIde[0].args.includes('order=c'));
   assert.ok(!directIde[0].args.includes('ahci,id=ahci'));
+
+  const unattendIso = buildQemuLaunchProfiles({
+    isoPath: '/root/Downloads/windows8.iso',
+    diskPath: '/root/VM/win8-disk.qcow2',
+    bootFlag: 'order=cd',
+    availableRamMb: 723,
+    cpuCount: 2,
+    floppyPath: '/root/VM/autounattend.img',
+  });
+  assert.ok(unattendIso[0].args.includes('file=/root/VM/autounattend.img,if=floppy,format=raw,readonly=on'));
+  assert.ok(unattendIso[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=1'));
+  assert.ok(unattendIso[0].args.includes('ide-cd,drive=cd0,bus=ahci.1,bootindex=2'));
 });
 
 test('buildQemuLaunchProfiles uses Westmere CPU, 1024M disk-backed RAM + discard-data=on, and single-core TCG on Railway 723MB RAM', () => {

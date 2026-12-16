@@ -17,6 +17,7 @@ export interface Win8AutounattendOptions {
   productKey: string;
   username?: string;
   computerName?: string;
+  shutdownOnComplete?: boolean;
 }
 
 export interface BuildTimeQemuOptions {
@@ -109,6 +110,15 @@ export function buildWin8AutounattendXml(opts: Win8AutounattendOptions): string 
   const productKey = escapeXml(opts.productKey || WIN8_GENERIC_KEYS.pro);
   const username = escapeXml((opts.username || 'User').trim() || 'User');
   const computerName = escapeXml((opts.computerName || 'WIN8-VM').trim() || 'WIN8-VM');
+  const shutdownCommandXml =
+    opts.shutdownOnComplete === false
+      ? ''
+      : `
+        <SynchronousCommand wcm:action="add">
+          <Order>5</Order>
+          <CommandLine>cmd /c shutdown /s /t 15 /c "Windows 8.1 build-time installation complete"</CommandLine>
+          <Description>Cleanly power off VM to finish Docker image build</Description>
+        </SynchronousCommand>`;
 
   return `<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
@@ -243,12 +253,7 @@ export function buildWin8AutounattendXml(opts: Win8AutounattendOptions): string 
           <Order>4</Order>
           <CommandLine>cmd /c echo READY &gt; C:\\win8-ready.txt &amp; del /f /q %TEMP%\\*.* 2&gt;nul</CommandLine>
           <Description>Mark image ready and clean temp files</Description>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>5</Order>
-          <CommandLine>cmd /c shutdown /s /t 15 /c "Windows 8.1 build-time installation complete"</CommandLine>
-          <Description>Cleanly power off VM to finish Docker image build</Description>
-        </SynchronousCommand>
+        </SynchronousCommand>${shutdownCommandXml}
       </FirstLogonCommands>
     </component>
   </settings>

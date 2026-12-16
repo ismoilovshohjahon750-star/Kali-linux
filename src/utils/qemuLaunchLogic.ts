@@ -21,6 +21,7 @@ export interface QemuLaunchOptions {
   ramBackingPath?: string;
   isoSizeBytes?: number;
   diskBus?: 'ahci' | 'ide';
+  floppyPath?: string | null;
 }
 
 export interface QemuLaunchProfile {
@@ -298,6 +299,11 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         ]
       : ['-m', String(ramMb)];
 
+  const floppyArgs =
+    opts.floppyPath && opts.floppyPath.trim()
+      ? ['-drive', `file=${opts.floppyPath.trim()},if=floppy,format=raw,readonly=on`]
+      : [];
+
   const ahciStorageArgs = [
     '-name',
     'Windows 8',
@@ -317,6 +323,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
           `ide-cd,drive=cd0,bus=ahci.1,bootindex=${cdBootIndex}`,
         ]
       : []),
+    ...floppyArgs,
     '-usb',
     '-device',
     'usb-tablet',
@@ -332,6 +339,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     ...(hasIso ? ['-cdrom', String(opts.isoPath)] : []),
     '-drive',
     `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback,aio=threads`,
+    ...floppyArgs,
     '-boot',
     hasIso ? opts.bootFlag : 'order=c',
     '-usb',

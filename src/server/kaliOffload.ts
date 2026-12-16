@@ -19,6 +19,10 @@ import {
   isWin8IsoComplete,
   validatePreinstalledDiskUrl,
 } from '../utils/qemuLaunchLogic.ts';
+import {
+  buildWin8AutounattendXml,
+  detectWin8WimEdition,
+} from '../utils/win8UnattendLogic.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -63,6 +67,7 @@ export const WIN8_DISK_URL_CONFIG_PATH = '/root/VM/disk-url.txt';
 export const WIN8_DISK_DOWNLOADED_URL_PATH = '/root/VM/win8-disk.qcow2.url';
 export const WIN8_DISK_TOTAL_BYTES_PATH = '/root/VM/win8-disk.qcow2.total';
 export const WIN8_DISK_DOWNLOAD_SCRIPT_PATH = '/root/VM/download-win8-disk.sh';
+export const KALI_UNATTEND_FLOPPY_PATH = '/root/VM/autounattend.img';
 
 function readNumericCgroupFile(filePath: string): number | null {
   try {
@@ -530,6 +535,75 @@ export async function ensureWin8DiskReady(): Promise<void> {
     await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '14G'], {
       timeout: 30000,
     });
+  }
+}
+
+export async function ensureAutounattendFloppyReady(isoPath: string): Promise<string | null> {
+  try {
+    await execFileAsync('which', ['mkfs.vfat']);
+    await execFileAsync('which', ['mcopy']);
+  } catch {
+    return null;
+  }
+
+  fs.mkdirSync(path.posix.dirname(KALI_UNATTEND_FLOPPY_PATH), { recursive: true });
+  const tmpXml = '/tmp/Autounattend.xml';
+  const tmpWimDir = '/tmp/win8-wim-probe';
+  let wimInfoText = '';
+
+  try {
+    fs.rmSync(tmpWimDir, { recursive: true, force: true });
+    fs.mkdirSync(tmpWimDir, { recursive: true });
+    await execFileAsync(
+      '7z',
+      ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
+      { timeout: 60000 },
+    );
+    const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
+      ? path.posix.join(tmpWimDir, 'install.wim')
+      : fs.existsSync(path.posix.join(tmpWimDir, 'install.esd'))
+        ? path.posix.join(tmpWimDir, 'install.esd')
+        : '';
+    if (candidate) {
+      const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 20000 });
+      wimInfoText = stdout;
+    }
+  } catch {
+    // Fallback to default x86 Windows 8.1 edition if WIM inspection isn't available
+  } finally {
+    fs.rmSync(tmpWimDir, { recursive: true, force: true });
+  }
+
+  const edition = detectWin8WimEdition(wimInfoText);
+  const xml = buildWin8AutounattendXml({
+    arch: edition.arch,
+    imageIndex: edition.index,
+    productKey: edition.productKey,
+    username: 'User',
+    computerName: 'WIN8-VM',
+    shutdownOnComplete: false,
+  });
+
+  try {
+    fs.writeFileSync(tmpXml, xml, 'utf8');
+    fs.rmSync(KALI_UNATTEND_FLOPPY_PATH, { force: true });
+    await execFileAsync(
+      'dd',
+      ['if=/dev/zero', `of=${KALI_UNATTEND_FLOPPY_PATH}`, 'bs=1024', 'count=1440'],
+      { timeout: 15000 },
+    );
+    await execFileAsync('mkfs.vfat', ['-F', '12', KALI_UNATTEND_FLOPPY_PATH], { timeout: 15000 });
+    await execFileAsync(
+      'mcopy',
+      ['-i', KALI_UNATTEND_FLOPPY_PATH, tmpXml, '::/Autounattend.xml'],
+      { timeout: 15000 },
+    );
+    return KALI_UNATTEND_FLOPPY_PATH;
+  } catch {
+    fs.rmSync(KALI_UNATTEND_FLOPPY_PATH, { force: true });
+    return null;
+  } finally {
+    fs.rmSync(tmpXml, { force: true });
   }
 }
 

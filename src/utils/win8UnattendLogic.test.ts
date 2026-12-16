@@ -70,6 +70,15 @@ test('buildWin8AutounattendXml emits hands-free install, permanent AutoLogon to 
   assert.match(xml, /OpenAtLogon/);
   assert.match(xml, /powercfg \/h off/);
   assert.match(xml, /shutdown \/s \/t 15/);
+
+  const liveXml = buildWin8AutounattendXml({
+    arch: 'x86',
+    imageIndex: 2,
+    productKey: WIN8_GENERIC_KEYS.core,
+    shutdownOnComplete: false,
+  });
+  assert.match(liveXml, /OpenAtLogon/);
+  assert.doesNotMatch(liveXml, /shutdown \/s/);
 });
 
 test('buildBuildTimeQemuArgs configures headless QEMU with disk0 bootindex=1, cd0 bootindex=2, floppy, and KVM/TCG fallback', () => {

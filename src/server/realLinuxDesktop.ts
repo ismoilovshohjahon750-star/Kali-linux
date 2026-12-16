@@ -16,6 +16,7 @@ import {
   KALI_ISO_PATH,
   KALI_RAM_BACKING_PATH,
   cleanTemplateDesktopShell,
+  ensureAutounattendFloppyReady,
   ensureKaliIsoDownloaded,
   ensureQemuInstalled,
   ensureWin8DiskReady,
@@ -33,6 +34,7 @@ import {
   extractQemuErrorDetail,
   formatDiskDownloadStageText,
   formatIsoDownloadStageText,
+  isPreinstalledDiskReady,
   isWin8IsoComplete,
 } from '../utils/qemuLaunchLogic.ts';
 
@@ -705,9 +707,18 @@ class RealLinuxDesktopManager {
         } catch {
           diskSizeBytes = 0;
         }
-        const bootFlag = usePreinstalledDisk
-          ? 'order=cd'
-          : resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
+
+        let unattendFloppyPath: string | null = null;
+        if (!usePreinstalledDisk && !isPreinstalledDiskReady(diskSizeBytes) && !opts?.forceIsoBoot) {
+          unattendFloppyPath = await ensureAutounattendFloppyReady(KALI_ISO_PATH).catch(() => null);
+        }
+
+        // When Autounattend floppy is attached on an empty disk, use order=cd (disk0 bootindex=1, cd0 bootindex=2)
+        // so SeaBIOS falls through to CD on first boot, then automatically boots Windows from disk0 across reboots.
+        const bootFlag =
+          usePreinstalledDisk || Boolean(unattendFloppyPath)
+            ? 'order=cd'
+            : resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
         let isoSizeBytes = 0;
         if (!usePreinstalledDisk) {
@@ -730,6 +741,7 @@ class RealLinuxDesktopManager {
           ramBackingPath: KALI_RAM_BACKING_PATH,
           isoSizeBytes,
           diskBus: getConfiguredDiskBus(),
+          floppyPath: unattendFloppyPath,
         });
 
         let launchedProc: ChildProcess | null = null;

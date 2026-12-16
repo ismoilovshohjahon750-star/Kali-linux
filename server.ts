@@ -1075,6 +1075,7 @@ async function startServer() {
     const autoBootEnabled =
       String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== '0' &&
       String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== 'false';
+    const isProduction = process.env.NODE_ENV === 'production';
     const diskCfg = getConfiguredDiskUrl();
 
     if (isPreinstalledDiskOnDisk()) {
@@ -1095,6 +1096,13 @@ async function startServer() {
         .catch((err) => {
           console.error('[Win8 Disk] Background prefetch failed:', (err as Error).message);
         });
+    } else if (autoBootEnabled && isProduction) {
+      console.log(
+        '[Win8 AutoInstall] Fresh container detected -> starting hands-free ISO download & unattended Desktop install...',
+      );
+      void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
+        console.error('[Win8 AutoInstall] Startup auto-install failed:', (err as Error).message);
+      });
     }
   });
 }
