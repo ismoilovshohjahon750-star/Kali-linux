@@ -1,4 +1,4 @@
-import { exec, execFile } from 'node:child_process';
+import { exec, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -9,11 +9,15 @@ import {
   normalizePosixRootPath,
 } from '../utils/kaliOffloadLogic.ts';
 import {
+  WIN8_DISK_MIN_VALID_BYTES,
   WIN8_ISO_MIN_VALID_BYTES,
   WIN8_RAM_BACKING_PATH,
+  buildResumableDiskDownloadScript,
   buildResumableIsoDownloadScript,
   computeContainerRamMb,
+  isPreinstalledDiskReady,
   isWin8IsoComplete,
+  validatePreinstalledDiskUrl,
 } from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
@@ -32,6 +36,15 @@ export interface KaliVmSummary {
   isoSizeBytes: number;
   partSizeBytes?: number;
   downloading?: boolean;
+  diskPath: string;
+  diskPresent: boolean;
+  diskSizeBytes: number;
+  diskUrl: string;
+  diskUrlSource: 'env' | 'file' | 'none';
+  diskDownloading: boolean;
+  diskPartSizeBytes: number;
+  diskTotalBytes: number;
+  preinstalledDiskMode: boolean;
   running: boolean;
   pid: number | null;
 }
@@ -46,6 +59,10 @@ export interface KaliOffloadStatus {
 }
 
 export const KALI_ISO_PATH = '/root/Downloads/windows8.iso';
+export const WIN8_DISK_URL_CONFIG_PATH = '/root/VM/disk-url.txt';
+export const WIN8_DISK_DOWNLOADED_URL_PATH = '/root/VM/win8-disk.qcow2.url';
+export const WIN8_DISK_TOTAL_BYTES_PATH = '/root/VM/win8-disk.qcow2.total';
+export const WIN8_DISK_DOWNLOAD_SCRIPT_PATH = '/root/VM/download-win8-disk.sh';
 
 function readNumericCgroupFile(filePath: string): number | null {
   try {
@@ -143,8 +160,105 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
   return candidates;
 }
 
-const KALI_QEMU_REGEX = '^qemu-system-x86_64.*windows8\\.iso';
+const KALI_QEMU_REGEX = '^qemu-system-x86_64.*(windows8\\.iso|win8-disk\\.qcow2)';
 const COREPLUS_QEMU_REGEX = '^qemu-system-x86_64.*CorePlus-current\\.iso';
+
+export interface ConfiguredDiskUrl {
+  url: string;
+  source: 'env' | 'file' | 'none';
+  isGzip: boolean;
+}
+
+export function getConfiguredDiskUrl(): ConfiguredDiskUrl {
+  try {
+    if (fs.existsSync(WIN8_DISK_URL_CONFIG_PATH)) {
+      const saved = fs.readFileSync(WIN8_DISK_URL_CONFIG_PATH, 'utf8').trim();
+      if (saved) {
+        const checked = validatePreinstalledDiskUrl(saved);
+        if (checked.valid) {
+          return { url: checked.url, source: 'file', isGzip: checked.isGzip };
+        }
+      }
+    }
+  } catch {
+    // ignore read errors
+  }
+
+  const envRaw = String(process.env.WIN8_DISK_URL || '').trim();
+  if (envRaw) {
+    const checked = validatePreinstalledDiskUrl(envRaw);
+    if (checked.valid) {
+      return { url: checked.url, source: 'env', isGzip: checked.isGzip };
+    }
+  }
+
+  return { url: '', source: 'none', isGzip: false };
+}
+
+export function getConfiguredDiskBus(): 'ahci' | 'ide' {
+  return String(process.env.WIN8_DISK_BUS || '').trim().toLowerCase() === 'ide' ? 'ide' : 'ahci';
+}
+
+export function isPreinstalledDiskOnDisk(): boolean {
+  try {
+    if (!fs.existsSync(KALI_DISK_PATH)) return false;
+    const st = fs.statSync(KALI_DISK_PATH);
+    if (!st.isFile() || !isPreinstalledDiskReady(st.size)) return false;
+
+    const configured = getConfiguredDiskUrl();
+    if (configured.url && fs.existsSync(WIN8_DISK_DOWNLOADED_URL_PATH)) {
+      const downloadedUrl = fs.readFileSync(WIN8_DISK_DOWNLOADED_URL_PATH, 'utf8').trim();
+      if (downloadedUrl && downloadedUrl !== configured.url) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isDiskDownloadActive(): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync('pgrep', [
+      '-f',
+      'download-win8-disk\\.sh|win8-disk\\.qcow2\\.part',
+    ]);
+    return Boolean(stdout.trim());
+  } catch {
+    return false;
+  }
+}
+
+export function readDiskDownloadProgress(): { partSizeBytes: number; totalBytes: number } {
+  let partSizeBytes = 0;
+  let totalBytes = 0;
+  try {
+    const partPath = `${KALI_DISK_PATH}.part`;
+    if (fs.existsSync(partPath)) {
+      partSizeBytes = fs.statSync(partPath).size;
+    }
+  } catch {
+    partSizeBytes = 0;
+  }
+  try {
+    if (fs.existsSync(WIN8_DISK_TOTAL_BYTES_PATH)) {
+      const parsed = Number(fs.readFileSync(WIN8_DISK_TOTAL_BYTES_PATH, 'utf8').trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        totalBytes = Math.floor(parsed);
+      }
+    }
+  } catch {
+    totalBytes = 0;
+  }
+  return { partSizeBytes, totalBytes };
+}
+
+async function stopDiskDownloadProcess(): Promise<void> {
+  await execFileAsync('pkill', ['-f', 'download-win8-disk\\.sh|win8-disk\\.qcow2\\.part']).catch(
+    () => {},
+  );
+}
 
 async function findRunningPid(pattern: string): Promise<number | null> {
   try {
@@ -196,6 +310,25 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
     downloading = false;
   }
 
+  const diskCfg = getConfiguredDiskUrl();
+  const diskPresent = isPreinstalledDiskOnDisk();
+  let diskSizeBytes = 0;
+  try {
+    if (fs.existsSync(KALI_DISK_PATH)) {
+      diskSizeBytes = fs.statSync(KALI_DISK_PATH).size;
+    }
+  } catch {
+    diskSizeBytes = 0;
+  }
+  const diskProgress = readDiskDownloadProgress();
+  let diskDownloading = false;
+  try {
+    diskDownloading = await isDiskDownloadActive();
+  } catch {
+    diskDownloading = false;
+  }
+  const preinstalledDiskMode = Boolean(diskCfg.url) || diskPresent;
+
   return {
     totalRamMb: mem.totalRamMb,
     availableRamMb: mem.availableRamMb,
@@ -207,6 +340,15 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
       isoSizeBytes,
       partSizeBytes,
       downloading,
+      diskPath: KALI_DISK_PATH,
+      diskPresent,
+      diskSizeBytes,
+      diskUrl: diskCfg.url,
+      diskUrlSource: diskCfg.source,
+      diskDownloading,
+      diskPartSizeBytes: diskProgress.partSizeBytes,
+      diskTotalBytes: diskProgress.totalBytes,
+      preinstalledDiskMode,
       running: kaliPid !== null,
       pid: kaliPid,
     },
@@ -488,8 +630,120 @@ export async function ensureKaliIsoDownloaded(): Promise<KaliOffloadStatus> {
   return isoDownloadPromise;
 }
 
+export async function triggerPreinstalledDiskDownloadBackground(opts?: {
+  forceRedownload?: boolean;
+}): Promise<KaliOffloadStatus> {
+  fs.mkdirSync('/root/VM', { recursive: true });
+  cleanTemplateDesktopShell();
+
+  const diskCfg = getConfiguredDiskUrl();
+  if (!diskCfg.url) {
+    throw new Error('Tayyor Windows 8.1 diski (.qcow2) uchun URL manzili ko‘rsatilmagan.');
+  }
+
+  await ensureQemuInstalled();
+
+  const partPath = `${KALI_DISK_PATH}.part`;
+  const partUrlPath = `${partPath}.url`;
+  const unpackPath = `${KALI_DISK_PATH}.unpack`;
+
+  if (opts?.forceRedownload) {
+    await stopDiskDownloadProcess();
+    fs.rmSync(partPath, { force: true });
+    fs.rmSync(partUrlPath, { force: true });
+    fs.rmSync(unpackPath, { force: true });
+    fs.rmSync(WIN8_DISK_TOTAL_BYTES_PATH, { force: true });
+    fs.rmSync(WIN8_DISK_DOWNLOADED_URL_PATH, { force: true });
+    const runningPid = await findRunningPid(KALI_QEMU_REGEX);
+    if (runningPid === null) {
+      fs.rmSync(KALI_DISK_PATH, { force: true });
+    }
+  }
+
+  if (isPreinstalledDiskOnDisk()) {
+    return getKaliOffloadStatus();
+  }
+
+  let active = await isDiskDownloadActive();
+  let prevPartUrl = '';
+  try {
+    if (fs.existsSync(partUrlPath)) {
+      prevPartUrl = fs.readFileSync(partUrlPath, 'utf8').trim();
+    }
+  } catch {
+    prevPartUrl = '';
+  }
+
+  // If URL changed while a previous download was running or paused, discard stale .part
+  if (prevPartUrl && prevPartUrl !== diskCfg.url) {
+    if (active) {
+      await stopDiskDownloadProcess();
+      active = false;
+    }
+    fs.rmSync(partPath, { force: true });
+    fs.rmSync(unpackPath, { force: true });
+    fs.rmSync(WIN8_DISK_TOTAL_BYTES_PATH, { force: true });
+  } else if (!active && fs.existsSync(partPath) && !prevPartUrl) {
+    fs.rmSync(partPath, { force: true });
+  }
+
+  if (!active) {
+    fs.writeFileSync(partUrlPath, `${diskCfg.url}\n`, 'utf8');
+    const scriptBody = `#!/usr/bin/env bash\nset -u\n${buildResumableDiskDownloadScript(
+      partPath,
+      KALI_DISK_PATH,
+      diskCfg.url,
+      diskCfg.isGzip,
+      WIN8_DISK_MIN_VALID_BYTES,
+    )}\n`;
+    fs.writeFileSync(WIN8_DISK_DOWNLOAD_SCRIPT_PATH, scriptBody, { mode: 0o755 });
+    const logFd = fs.openSync('/root/VM/download-disk.log', 'a');
+    try {
+      const child = spawn('bash', [WIN8_DISK_DOWNLOAD_SCRIPT_PATH], {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+      });
+      child.unref();
+    } finally {
+      fs.closeSync(logFd);
+    }
+  }
+
+  return getKaliOffloadStatus();
+}
+
+export async function setCustomPreinstalledDiskUrl(rawUrl: string): Promise<KaliOffloadStatus> {
+  fs.mkdirSync('/root/VM', { recursive: true });
+  const trimmed = String(rawUrl || '').trim();
+
+  if (!trimmed) {
+    fs.rmSync(WIN8_DISK_URL_CONFIG_PATH, { force: true });
+    await stopDiskDownloadProcess();
+    fs.rmSync(`${KALI_DISK_PATH}.part`, { force: true });
+    fs.rmSync(`${KALI_DISK_PATH}.part.url`, { force: true });
+    fs.rmSync(`${KALI_DISK_PATH}.unpack`, { force: true });
+    fs.rmSync(WIN8_DISK_TOTAL_BYTES_PATH, { force: true });
+    return getKaliOffloadStatus();
+  }
+
+  const checked = validatePreinstalledDiskUrl(trimmed);
+  if (!checked.valid) {
+    throw new Error(checked.error || 'Disk havolasi noto‘g‘ri.');
+  }
+
+  fs.writeFileSync(WIN8_DISK_URL_CONFIG_PATH, `${checked.url}\n`, 'utf8');
+  return triggerPreinstalledDiskDownloadBackground();
+}
+
 export async function launchKaliIsoVm(): Promise<KaliOffloadStatus> {
   await ensureQemuInstalled();
+  const diskCfg = getConfiguredDiskUrl();
+  if (diskCfg.url || isPreinstalledDiskOnDisk()) {
+    if (!isPreinstalledDiskOnDisk() && diskCfg.url) {
+      await triggerPreinstalledDiskDownloadBackground();
+    }
+    return getKaliOffloadStatus();
+  }
   await ensureKaliIsoDownloaded();
   return getKaliOffloadStatus();
 }

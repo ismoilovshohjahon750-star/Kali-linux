@@ -2,6 +2,7 @@ import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
 export const WIN8_ISO_EXPECTED_BYTES = 3339649024; // 3.11 GiB exact Win8.1_English_x32.iso
 export const WIN8_ISO_MIN_VALID_BYTES = 3300000000; // Accepts complete 3.11 GiB x86 or 4.02 GiB x64 ISO; rejects truncated ISOs
+export const WIN8_DISK_MIN_VALID_BYTES = 64 * 1024 * 1024; // Valid pre-installed Windows qcow2 is always >= 64 MiB
 export const WIN8_RAM_BACKING_PATH = '/root/VM/qemu-ram.bin';
 
 export interface ContainerMemInputs {
@@ -12,13 +13,14 @@ export interface ContainerMemInputs {
 }
 
 export interface QemuLaunchOptions {
-  isoPath: string;
+  isoPath: string | null;
   diskPath: string;
   bootFlag: 'once=d' | 'order=cd';
   availableRamMb: number;
   cpuCount?: number;
   ramBackingPath?: string;
   isoSizeBytes?: number;
+  diskBus?: 'ahci' | 'ide';
 }
 
 export interface QemuLaunchProfile {
@@ -40,6 +42,62 @@ const X64_ISO_SIZE_THRESHOLD_BYTES = 4_000_000_000;
  */
 export function isWin8IsoComplete(sizeBytes: number): boolean {
   return Number.isFinite(sizeBytes) && sizeBytes >= WIN8_ISO_MIN_VALID_BYTES;
+}
+
+/**
+ * Validates that a pre-installed Windows 8.1 qcow2 disk image is large enough to contain an OS.
+ */
+export function isPreinstalledDiskReady(sizeBytes: number): boolean {
+  return Number.isFinite(sizeBytes) && sizeBytes >= WIN8_DISK_MIN_VALID_BYTES;
+}
+
+/**
+ * Strictly validates an external HTTP(S) URL for a pre-installed .qcow2 or .qcow2.gz disk image,
+ * blocking SSRF targets (localhost, loopback, private RFC1918/link-local ranges, internal hosts).
+ */
+export function validatePreinstalledDiskUrl(rawUrl: string): {
+  valid: boolean;
+  url: string;
+  isGzip: boolean;
+  error?: string;
+} {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { valid: false, url: '', isGzip: false, error: 'Havola kiritilmagan.' };
+  }
+  if (trimmed.length > 2048 || /[\s"'`\\<>]/.test(trimmed)) {
+    return { valid: false, url: '', isGzip: false, error: 'Havolada ruxsat etilmagan belgilar bor.' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, url: '', isGzip: false, error: 'URL manzili noto‘g‘ri formatda.' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { valid: false, url: '', isGzip: false, error: 'Faqat http:// yoki https:// havolalar qo‘llab-quvvatlanadi.' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^fc|^fd|^fe80:|^::ffff:/i.test(host)
+  ) {
+    return { valid: false, url: '', isGzip: false, error: 'Ichki yoki lokal tarmoq manzillariga ruxsat yo‘q.' };
+  }
+
+  const pathnameLower = parsed.pathname.toLowerCase();
+  const isGzip = pathnameLower.endsWith('.gz');
+  return { valid: true, url: parsed.toString(), isGzip };
 }
 
 /**
@@ -71,11 +129,78 @@ export function buildResumableIsoDownloadScript(
     `URL='${u}'`,
     `MIN_BYTES=${Math.floor(minValidBytes)}`,
     'for attempt in $(seq 1 20); do',
-    '  curl -fL -C - --retry 5 --retry-delay 2 --connect-timeout 25 --speed-time 45 --speed-limit 10240 -o "$PART" "$URL" || true',
+    '  curl --proto =http,https --proto-redir =http,https -fL -C - --retry 5 --retry-delay 2 --connect-timeout 25 --speed-time 45 --speed-limit 10240 -o "$PART" "$URL" || true',
     '  SIZE=$(stat -c%s "$PART" 2>/dev/null || echo 0)',
     '  if [ "$SIZE" -ge "$MIN_BYTES" ]; then',
     '    mv -f "$PART" "$FINAL"',
     '    exit 0',
+    '  fi',
+    '  sleep 3',
+    'done',
+    'exit 1',
+  ].join('\n');
+}
+
+/**
+ * Builds a resilient shell download loop for a pre-installed Windows 8.1 .qcow2 (or .qcow2.gz) disk image.
+ * Records HTTP Content-Length into a .total sidecar for live UI progress, supports curl -C - resume,
+ * optionally decompresses .gz to save disk space, verifies qcow2 structure via qemu-img info,
+ * and atomically swaps into the final disk path.
+ */
+export function buildResumableDiskDownloadScript(
+  partPath: string,
+  finalPath: string,
+  url: string,
+  isGzip = false,
+  minValidBytes = WIN8_DISK_MIN_VALID_BYTES,
+): string {
+  const esc = (s: string) => s.replace(/'/g, `'\\''`);
+  const p = esc(partPath);
+  const f = esc(finalPath);
+  const u = esc(url);
+  const totalFile = esc(`${finalPath}.total`);
+  const unpackTmp = esc(`${finalPath}.unpack`);
+  const doneUrlFile = esc(`${finalPath}.url`);
+  const partUrlFile = esc(`${partPath}.url`);
+
+  const finalizeLines = isGzip
+    ? [
+        `    if gzip -t "$PART" >/dev/null 2>&1; then`,
+        `      rm -f '${unpackTmp}'`,
+        `      if gzip -dc "$PART" > '${unpackTmp}' && qemu-img info '${unpackTmp}' >/dev/null 2>&1; then`,
+        `        UNPACK_SIZE=$(stat -c%s '${unpackTmp}' 2>/dev/null || echo 0)`,
+        `        if [ "$UNPACK_SIZE" -ge "$MIN_BYTES" ]; then`,
+        `          mv -f '${unpackTmp}' "$FINAL"`,
+        `          printf '%s\\n' "$URL" > '${doneUrlFile}'`,
+        `          rm -f "$PART" '${totalFile}' '${partUrlFile}'`,
+        `          exit 0`,
+        `        fi`,
+        `      fi`,
+        `      rm -f '${unpackTmp}'`,
+        `    fi`,
+      ]
+    : [
+        `    if [ "$SIZE" -ge "$MIN_BYTES" ] && qemu-img info "$PART" >/dev/null 2>&1; then`,
+        `      mv -f "$PART" "$FINAL"`,
+        `      printf '%s\\n' "$URL" > '${doneUrlFile}'`,
+        `      rm -f '${totalFile}' '${partUrlFile}'`,
+        `      exit 0`,
+        `    fi`,
+      ];
+
+  return [
+    `PART='${p}'`,
+    `FINAL='${f}'`,
+    `URL='${u}'`,
+    `TOTAL_FILE='${totalFile}'`,
+    `MIN_BYTES=${Math.floor(minValidBytes)}`,
+    'EXPECTED=$(curl --proto =http,https --proto-redir =http,https -fsSLI --connect-timeout 15 "$URL" 2>/dev/null | awk \'tolower($1)=="content-length:" {val=$2} END {gsub(/\\r/,"",val); print val+0}\')',
+    'if [ "${EXPECTED:-0}" -gt 0 ]; then echo "$EXPECTED" > "$TOTAL_FILE"; fi',
+    'for attempt in $(seq 1 20); do',
+    '  curl --proto =http,https --proto-redir =http,https -fL -C - --retry 5 --retry-delay 2 --connect-timeout 25 --speed-time 45 --speed-limit 10240 -o "$PART" "$URL" || true',
+    '  SIZE=$(stat -c%s "$PART" 2>/dev/null || echo 0)',
+    '  if [ "${EXPECTED:-0}" -le 0 ] || [ "$SIZE" -ge "$EXPECTED" ]; then',
+    ...finalizeLines,
     '  fi',
     '  sleep 3',
     'done',
@@ -130,16 +255,19 @@ export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048)
 
 /**
  * Builds ordered QEMU launch profiles tuned for Windows 8.1 under QEMU TCG:
+ * - Supports both Pre-installed Disk Mode (isoPath = null, boots straight from win8-disk.qcow2)
+ *   and ISO Install Mode (isoPath = windows8.iso).
  * - Intel Westmere CPU (fixes Windows 8.1 32-bit black-screen hangs seen on generic qemu64 while keeping full x64 support)
- * - AHCI/SATA with aio=threads (prevents 0xE0000100 ATAPI timeouts and main-loop I/O stalls)
+ * - AHCI/SATA (or IDE when WIN8_DISK_BUS=ide) with aio=threads
  * - On low-RAM containers (e.g. Railway 723 MB RAM): 1024M disk-backed RAM with discard-data=on
- *   (avoids MiZeroPageThread cgroup thrashing on 1280M while still meeting Windows 8.1 x86's 1 GB requirement)
- *   and single-vCPU TCG (tb-size=96) to eliminate MTTCG boot deadlocks and save host RAM.
+ *   and single-vCPU TCG (tb-size=96) to eliminate MTTCG boot deadlocks and cgroup thrashing.
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
   const ramBackingPath = opts.ramBackingPath || WIN8_RAM_BACKING_PATH;
   const useDiskBacked = shouldUseDiskBackedRam(opts.availableRamMb);
   const isX64Iso = (opts.isoSizeBytes ?? 0) >= X64_ISO_SIZE_THRESHOLD_BYTES;
+  const hasIso = Boolean(opts.isoPath && opts.isoPath.trim());
+  const preferIde = opts.diskBus === 'ide';
 
   const primaryRam = useDiskBacked
     ? isX64Iso
@@ -156,7 +284,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
   const tcgAccel = useDiskBacked ? 'tcg,tb-size=96' : 'tcg,thread=multi,tb-size=128';
 
   const cdBootIndex = opts.bootFlag === 'once=d' ? 1 : 2;
-  const hdBootIndex = opts.bootFlag === 'once=d' ? 2 : 1;
+  const hdBootIndex = hasIso && opts.bootFlag === 'once=d' ? 2 : 1;
 
   const buildMemoryArgs = (ramMb: number, diskBacked: boolean): string[] =>
     diskBacked
@@ -181,10 +309,14 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     `id=disk0,file=${opts.diskPath},if=none,format=qcow2,cache=writeback,aio=threads`,
     '-device',
     `ide-hd,drive=disk0,bus=ahci.0,bootindex=${hdBootIndex}`,
-    '-drive',
-    `id=cd0,file=${opts.isoPath},if=none,media=cdrom,readonly=on,aio=threads`,
-    '-device',
-    `ide-cd,drive=cd0,bus=ahci.1,bootindex=${cdBootIndex}`,
+    ...(hasIso
+      ? [
+          '-drive',
+          `id=cd0,file=${opts.isoPath},if=none,media=cdrom,readonly=on,aio=threads`,
+          '-device',
+          `ide-cd,drive=cd0,bus=ahci.1,bootindex=${cdBootIndex}`,
+        ]
+      : []),
     '-usb',
     '-device',
     'usb-tablet',
@@ -197,18 +329,19 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     'Windows 8',
     '-rtc',
     'base=localtime',
-    '-cdrom',
-    opts.isoPath,
+    ...(hasIso ? ['-cdrom', String(opts.isoPath)] : []),
     '-drive',
     `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback,aio=threads`,
     '-boot',
-    opts.bootFlag,
+    hasIso ? opts.bootFlag : 'order=c',
     '-usb',
     '-device',
     'usb-tablet',
     '-vga',
     'std',
   ];
+
+  const primaryStorageArgs = preferIde ? legacyIdeStorageArgs : ahciStorageArgs;
 
   const gtkEnv: Record<string, string> = {
     GDK_BACKEND: 'x11',
@@ -226,13 +359,13 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
 
   return [
     {
-      label: 'gtk-ahci-primary',
+      label: preferIde ? 'gtk-ide-primary' : 'gtk-ahci-primary',
       displayBackend: 'gtk',
       ramMb: primaryRam,
       diskBackedRam: useDiskBacked,
       extraEnv: gtkEnv,
       args: [
-        ...ahciStorageArgs,
+        ...primaryStorageArgs,
         ...buildMemoryArgs(primaryRam, useDiskBacked),
         '-smp',
         String(smp),
@@ -249,13 +382,13 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       ],
     },
     {
-      label: 'sdl-ahci-fallback',
+      label: preferIde ? 'sdl-ide-fallback' : 'sdl-ahci-fallback',
       displayBackend: 'sdl',
       ramMb: fallbackRam,
       diskBackedRam: useDiskBacked,
       extraEnv: sdlEnv,
       args: [
-        ...ahciStorageArgs,
+        ...primaryStorageArgs,
         ...buildMemoryArgs(fallbackRam, useDiskBacked),
         '-smp',
         String(smp),
@@ -341,4 +474,19 @@ export function formatIsoDownloadStageText(
   }
   const pct = Math.min(99, Math.max(1, Math.round((safePart / totalBytes) * 100)));
   return `Windows 8.1 ISO yuklanmoqda: ${formatBytesCompact(safePart)} / ${totalLabel} (${pct}%)`;
+}
+
+export function formatDiskDownloadStageText(partBytes: number, totalBytes = 0): string {
+  const safePart = Math.max(0, Math.floor(partBytes || 0));
+  const safeTotal = Math.max(0, Math.floor(totalBytes || 0));
+  if (safePart <= 0) {
+    return safeTotal > 0
+      ? `Tayyor Windows 8.1 diski (.qcow2) yuklab olinmoqda (${formatBytesCompact(safeTotal)})...`
+      : 'Tayyor Windows 8.1 diski (.qcow2) yuklab olinmoqda...';
+  }
+  if (safeTotal > 0) {
+    const pct = Math.min(99, Math.max(1, Math.round((safePart / safeTotal) * 100)));
+    return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
+  }
+  return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)}...`;
 }

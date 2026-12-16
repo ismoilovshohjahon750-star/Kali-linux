@@ -548,9 +548,19 @@ export function RealLinuxView({
               Windows 8
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
-              windows8.iso
-              <span aria-hidden="true"> · </span>
-              <span className="font-mono-tabular">3.11 GB</span>
+              {status.preinstalledDiskMode ? (
+                <>
+                  win8-disk.qcow2
+                  <span aria-hidden="true"> · </span>
+                  <span>Tayyor disk</span>
+                </>
+              ) : (
+                <>
+                  windows8.iso
+                  <span aria-hidden="true"> · </span>
+                  <span className="font-mono-tabular">3.11 GB</span>
+                </>
+              )}
             </p>
           </div>
 
@@ -558,10 +568,17 @@ export function RealLinuxView({
             <div className="w-full max-w-xs space-y-3" role="status" aria-live="polite">
               <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
                 <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
-                <span>O‘rnatish jarayoni boshlandi...</span>
+                <span>
+                  {status.preinstalledDiskMode
+                    ? 'Tayyor disk yuklanmoqda...'
+                    : 'O‘rnatish jarayoni boshlandi...'}
+                </span>
               </div>
               <p className="text-xs text-slate-400">
-                {status.stageText || 'Haqiqiy Windows 8 ISO muhiti tayyorlanmoqda...'}
+                {status.stageText ||
+                  (status.preinstalledDiskMode
+                    ? 'Tayyor Windows 8.1 diski ishga tushirishga tayyorlanmoqda...'
+                    : 'Haqiqiy Windows 8 ISO muhiti tayyorlanmoqda...')}
               </p>
             </div>
           ) : status.error ? (

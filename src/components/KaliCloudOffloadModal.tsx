@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   Cloud,
@@ -7,6 +7,7 @@ import {
   Cpu,
   Download,
   HardDrive,
+  Link2,
   Play,
   RefreshCw,
   Sparkles,
@@ -47,6 +48,15 @@ interface KaliOffloadStatusPayload {
     isoSizeBytes: number;
     partSizeBytes?: number;
     downloading?: boolean;
+    diskPath?: string;
+    diskPresent?: boolean;
+    diskSizeBytes?: number;
+    diskUrl?: string;
+    diskUrlSource?: 'env' | 'file' | 'none';
+    diskDownloading?: boolean;
+    diskPartSizeBytes?: number;
+    diskTotalBytes?: number;
+    preinstalledDiskMode?: boolean;
     running: boolean;
     pid: number | null;
   };
@@ -75,6 +85,9 @@ export function KaliCloudOffloadModal({
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [optimizing, setOptimizing] = useState(false);
   const [linkingGoogle, setLinkingGoogle] = useState(false);
+  const [diskUrlInput, setDiskUrlInput] = useState('');
+  const [savingDiskUrl, setSavingDiskUrl] = useState(false);
+  const diskUrlDirtyRef = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -93,6 +106,9 @@ export function KaliCloudOffloadModal({
       const localData = (await localRes.json().catch(() => null)) as KaliOffloadStatusPayload | null;
       if (localRes.ok && localData) {
         setStatus(localData);
+        if (!diskUrlDirtyRef.current) {
+          setDiskUrlInput(localData.kaliVm.diskUrl || '');
+        }
       }
       if (auth.currentUser?.uid) {
         const items = await listKaliFilesFromFirestore(auth.currentUser.uid);
@@ -109,12 +125,17 @@ export function KaliCloudOffloadModal({
 
   useEffect(() => {
     if (!open) return;
+    diskUrlDirtyRef.current = false;
     setFeedback(null);
     void refreshAll();
   }, [open, refreshAll]);
 
+  const isAnyDownloadActive = Boolean(
+    status?.kaliVm.downloading || status?.kaliVm.diskDownloading,
+  );
+
   useEffect(() => {
-    if (!open || !status?.kaliVm.downloading) return;
+    if (!open || !isAnyDownloadActive) return;
     const interval = setInterval(() => {
       void authFetch('/api/linux/offload/status', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
@@ -124,7 +145,7 @@ export function KaliCloudOffloadModal({
         .catch(() => {});
     }, 3000);
     return () => clearInterval(interval);
-  }, [open, status?.kaliVm.downloading]);
+  }, [open, isAnyDownloadActive]);
 
   if (!open) return null;
 
@@ -322,6 +343,80 @@ export function KaliCloudOffloadModal({
     }
   };
 
+  const handleSaveDiskUrl = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingDiskUrl) return;
+    const trimmed = diskUrlInput.trim();
+    if (!trimmed) {
+      setErrorMsg('Iltimos, tayyor .qcow2 yoki .qcow2.gz disk havolasini kiriting.');
+      return;
+    }
+    setSavingDiskUrl(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/linux/vm/disk-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: KaliOffloadStatusPayload;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Disk havolasini saqlab bo‘lmadi.');
+      }
+      if (data.status) {
+        setStatus(data.status);
+        setDiskUrlInput(data.status.kaliVm.diskUrl || trimmed);
+      }
+      diskUrlDirtyRef.current = false;
+      setFeedback(
+        data.status?.kaliVm.diskPresent
+          ? 'Tayyor Windows 8.1 diski mavjud — to‘g‘ridan-to‘g‘ri ishga tushirishingiz mumkin.'
+          : 'Tayyor disk havolasi saqlandi va fonda yuklab olish boshlandi.',
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Disk havolasini saqlashda xatolik.');
+    } finally {
+      setSavingDiskUrl(false);
+    }
+  };
+
+  const handleClearDiskUrl = async () => {
+    if (savingDiskUrl) return;
+    setSavingDiskUrl(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/linux/vm/disk-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: '' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        status?: KaliOffloadStatusPayload;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Havolani tozalab bo‘lmadi.');
+      }
+      if (data.status) {
+        setStatus(data.status);
+        setDiskUrlInput(data.status.kaliVm.diskUrl || '');
+      } else {
+        setDiskUrlInput('');
+      }
+      diskUrlDirtyRef.current = false;
+      setFeedback('Maxsus disk havolasi tozalandi.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Havolani tozalashda xatolik.');
+    } finally {
+      setSavingDiskUrl(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
@@ -402,19 +497,33 @@ export function KaliCloudOffloadModal({
 
             <div className={`${LIQUID_CARD} p-3 flex items-center justify-between gap-2`}>
               <div className="min-w-0">
-                <div className="text-[11px] text-white/55">Windows 8.1 ISO</div>
+                <div className="text-[11px] text-white/55">
+                  {status?.kaliVm.preinstalledDiskMode ? 'Tayyor Windows 8.1 diski' : 'Windows 8.1 ISO'}
+                </div>
                 <div className="text-xs font-semibold text-white truncate">
                   {status?.kaliVm.running
                     ? 'Faol (QEMU)'
-                    : status?.kaliVm.isoPresent
-                      ? `Tayyor (${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
-                      : status?.kaliVm.partSizeBytes
-                        ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
-                        : 'Yuklanmoqda...'}
+                    : status?.kaliVm.preinstalledDiskMode
+                      ? status.kaliVm.diskPresent
+                        ? `Tayyor (${formatBytesCompact(status.kaliVm.diskSizeBytes || 0)})`
+                        : status.kaliVm.diskPartSizeBytes
+                          ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.diskPartSizeBytes)}${
+                              status.kaliVm.diskTotalBytes
+                                ? ` / ${formatBytesCompact(status.kaliVm.diskTotalBytes)}`
+                                : ''
+                            })`
+                          : status.kaliVm.diskDownloading
+                            ? 'Yuklanmoqda...'
+                            : 'Kutilmoqda'
+                      : status?.kaliVm.isoPresent
+                        ? `Tayyor (${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
+                        : status?.kaliVm.partSizeBytes
+                          ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
+                          : 'Yuklanmoqda...'}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {status && !status.kaliVm.isoPresent && (
+                {status && !status.kaliVm.preinstalledDiskMode && !status.kaliVm.isoPresent && (
                   <button
                     type="button"
                     onClick={() => void handleDownloadKaliIso()}
@@ -439,7 +548,93 @@ export function KaliCloudOffloadModal({
             </div>
           </div>
 
-          {status?.kaliVm.isoPresent && (
+          <form
+            onSubmit={(e) => void handleSaveDiskUrl(e)}
+            className={`${LIQUID_CARD} p-3.5 space-y-2.5 border-sky-400/25`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="win8-disk-url-input"
+                className="flex items-center gap-1.5 text-xs font-semibold text-white"
+              >
+                <Link2 className="w-3.5 h-3.5 text-sky-300 shrink-0" strokeWidth={1.75} />
+                <span>Tayyor Windows 8.1 diski (.qcow2 URL)</span>
+              </label>
+              <span className="text-[11px] text-white/60 shrink-0">
+                {status?.kaliVm.diskPresent
+                  ? `Tayyor · ${formatBytesCompact(status.kaliVm.diskSizeBytes || 0)}`
+                  : status?.kaliVm.diskDownloading
+                    ? `Yuklanmoqda${
+                        status.kaliVm.diskPartSizeBytes
+                          ? ` (${formatBytesCompact(status.kaliVm.diskPartSizeBytes)}${
+                              status.kaliVm.diskTotalBytes
+                                ? ` / ${formatBytesCompact(status.kaliVm.diskTotalBytes)}`
+                                : ''
+                            })`
+                          : '...'
+                      }`
+                    : status?.kaliVm.diskUrlSource === 'env'
+                      ? 'WIN8_DISK_URL'
+                      : 'ISO rejimi'}
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="win8-disk-url-input"
+                type="url"
+                value={diskUrlInput}
+                onChange={(e) => {
+                  diskUrlDirtyRef.current = true;
+                  setDiskUrlInput(e.target.value);
+                }}
+                placeholder="https://.../win8-disk.qcow2 yoki .qcow2.gz"
+                className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950/60 border border-white/15 focus:border-sky-400/60 focus:outline-none text-xs text-white placeholder:text-white/35"
+              />
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="submit"
+                  disabled={savingDiskUrl}
+                  className="px-3 py-1.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-medium text-sky-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>{savingDiskUrl ? 'Saqlanmoqda...' : 'Saqlash va yuklash'}</span>
+                </button>
+                {status?.kaliVm.diskUrlSource === 'file' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearDiskUrl()}
+                    disabled={savingDiskUrl}
+                    aria-label="Maxsus disk havolasini tozalash"
+                    className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 border border-white/15 hover:border-rose-400/40 text-[11px] font-medium text-white/80 cursor-pointer disabled:opacity-50"
+                  >
+                    Tozalash
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-[11px] text-white/55 leading-relaxed">
+                {status?.kaliVm.diskUrlSource === 'env'
+                  ? 'Railway WIN8_DISK_URL muhit o‘zgaruvchisidan ulangan — Windows Setup o‘tkazib yuboriladi.'
+                  : 'O‘rnatilgan .qcow2 (yoki .qcow2.gz) havolasini kiriting — Windows to‘g‘ridan-to‘g‘ri ish stoliga yuklanadi.'}
+              </p>
+              {status?.kaliVm.diskPresent && !status.kaliVm.running && (
+                <button
+                  type="button"
+                  onClick={() => void handleStartKaliVm()}
+                  disabled={optimizing}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Diskdan ishga tushirish</span>
+                </button>
+              )}
+            </div>
+          </form>
+
+          {!status?.kaliVm.preinstalledDiskMode && status?.kaliVm.isoPresent && (
             <div className={`${LIQUID_CARD} px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
               <div className="min-w-0">
                 <div className="text-xs font-medium text-white truncate">

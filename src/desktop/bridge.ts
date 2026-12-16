@@ -44,6 +44,7 @@ export interface LinuxDesktopStatus {
   phase?: LinuxBootPhase;
   stageText?: string | null;
   isoReady?: boolean;
+  preinstalledDiskMode?: boolean;
   vmRunning?: boolean;
   display: string;
   osName: string;

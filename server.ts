@@ -13,12 +13,16 @@ import {
   KALI_ISO_URL,
   cleanTemplateDesktopShell,
   ensureKaliIsoDownloaded,
-  triggerKaliIsoDownloadBackground,
+  getConfiguredDiskUrl,
   getKaliOffloadStatus,
+  isPreinstalledDiskOnDisk,
   optimizeKaliLightweight,
   readKaliFileForOffload,
   removeLocalKaliFile,
   restoreKaliFileFromCloud,
+  setCustomPreinstalledDiskUrl,
+  triggerKaliIsoDownloadBackground,
+  triggerPreinstalledDiskDownloadBackground,
 } from './src/server/kaliOffload.ts';
 import { realLinuxDesktop } from './src/server/realLinuxDesktop.ts';
 import { realWin10Bridge } from './src/server/realWin10Bridge.ts';
@@ -410,6 +414,27 @@ async function startServer() {
       res.json({ ok: true, status });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/vm/disk-url', async (req, res) => {
+    try {
+      const url = typeof req.body?.url === 'string' ? req.body.url : '';
+      const status = await setCustomPreinstalledDiskUrl(url);
+      realLinuxDesktop.notifyStatusChanged();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/linux/vm/download-disk', async (req, res) => {
+    try {
+      const forceRedownload = Boolean(req.body?.forceRedownload);
+      const status = await triggerPreinstalledDiskDownloadBackground({ forceRedownload });
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
     }
   });
 
@@ -1046,6 +1071,15 @@ async function startServer() {
     console.log(`Kali Linux ISO server running on http://0.0.0.0:${PORT}`);
     realWin10Bridge.setExecutionTarget('linux');
     cleanTemplateDesktopShell();
+
+    // Auto-prefetch pre-installed Windows 8.1 .qcow2 disk in background when WIN8_DISK_URL is configured
+    const diskCfg = getConfiguredDiskUrl();
+    if (diskCfg.url && !isPreinstalledDiskOnDisk()) {
+      console.log(`[Win8 Disk] Pre-fetching pre-installed disk from ${diskCfg.source} URL...`);
+      void triggerPreinstalledDiskDownloadBackground().catch((err) => {
+        console.error('[Win8 Disk] Background prefetch failed:', (err as Error).message);
+      });
+    }
   });
 }
 
