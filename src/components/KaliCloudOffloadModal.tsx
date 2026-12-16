@@ -290,7 +290,7 @@ export function KaliCloudOffloadModal({
         throw new Error(data.error || 'Windows 8 VM ni ishga tushirib bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
-      setFeedback('Windows 8.1 x64 virtual mashinasi ishga tushirildi.');
+      setFeedback('Windows 8.1 virtual mashinasi ishga tushirildi.');
       onVmStarted?.();
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Windows 8 VM ishga tushirishda xatolik.');
@@ -314,7 +314,7 @@ export function KaliCloudOffloadModal({
         throw new Error(data.error || 'Windows 8 ISO faylini yuklab bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
-      setFeedback('Windows 8.1 x64 ISO (/root/Downloads) ga yuklandi.');
+      setFeedback('Windows 8.1 ISO (/root/Downloads) ga yuklandi.');
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'ISO yuklashda xatolik.');
     } finally {
@@ -402,14 +402,14 @@ export function KaliCloudOffloadModal({
 
             <div className={`${LIQUID_CARD} p-3 flex items-center justify-between gap-2`}>
               <div className="min-w-0">
-                <div className="text-[11px] text-white/55">Windows 8.1 x64 ISO</div>
+                <div className="text-[11px] text-white/55">Windows 8.1 ISO</div>
                 <div className="text-xs font-semibold text-white truncate">
                   {status?.kaliVm.running
                     ? 'Faol (QEMU)'
                     : status?.kaliVm.isoPresent
                       ? `Tayyor (${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
                       : status?.kaliVm.partSizeBytes
-                        ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 4.02 GB)`
+                        ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
                         : 'Yuklanmoqda...'}
                 </div>
               </div>
@@ -446,7 +446,7 @@ export function KaliCloudOffloadModal({
                   windows8.iso
                 </div>
                 <div className="text-[11px] text-white/55 truncate">
-                  {status.kaliVm.isoPath} · {formatBytesCompact(status.kaliVm.isoSizeBytes)} (16 GB virtual disk)
+                  {status.kaliVm.isoPath} · {formatBytesCompact(status.kaliVm.isoSizeBytes)} (14 GB virtual disk)
                 </div>
               </div>
               {!status.kaliVm.running && (

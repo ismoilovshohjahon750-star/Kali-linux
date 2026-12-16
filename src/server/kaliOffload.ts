@@ -10,6 +10,7 @@ import {
 } from '../utils/kaliOffloadLogic.ts';
 import {
   WIN8_ISO_MIN_VALID_BYTES,
+  WIN8_RAM_BACKING_PATH,
   buildResumableIsoDownloadScript,
   computeContainerRamMb,
   isWin8IsoComplete,
@@ -306,8 +307,9 @@ export async function optimizeKaliLightweight(): Promise<{
 }
 
 export const KALI_DISK_PATH = '/root/VM/win8-disk.qcow2';
+export const KALI_RAM_BACKING_PATH = WIN8_RAM_BACKING_PATH;
 export const KALI_ISO_URL =
-  'https://archive.org/download/win-8.1-english-x-64_202505/Win8.1_English_x64.iso';
+  'https://archive.org/download/win-8.1-english-x-32/Win8.1_English_x32.iso';
 
 export function cleanTemplateDesktopShell(): void {
   const stalePaths = [
@@ -383,7 +385,7 @@ export async function ensureWin8DiskReady(): Promise<void> {
     }
   }
   if (needsCreate) {
-    await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '20G'], {
+    await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '14G'], {
       timeout: 30000,
     });
   }
@@ -419,16 +421,29 @@ export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadSta
   cleanTemplateDesktopShell();
 
   const tmpPath = `${KALI_ISO_PATH}.part`;
+  const urlMarkerPath = `${KALI_ISO_PATH}.url`;
   recoverTruncatedIsoIfPresent(tmpPath);
 
   const isDownloading = await isIsoDownloadActive();
 
-  if (!isDownloading && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size < 1024 * 1024) {
-    fs.rmSync(tmpPath, { force: true });
+  // Never curl -C - resume a .part file downloaded from a different ISO URL
+  if (!isDownloading && fs.existsSync(tmpPath)) {
+    let prevUrl = '';
+    try {
+      if (fs.existsSync(urlMarkerPath)) {
+        prevUrl = fs.readFileSync(urlMarkerPath, 'utf8').trim();
+      }
+    } catch {
+      prevUrl = '';
+    }
+    if (prevUrl !== KALI_ISO_URL || fs.statSync(tmpPath).size < 1024 * 1024) {
+      fs.rmSync(tmpPath, { force: true });
+    }
   }
 
   const exists = fs.existsSync(KALI_ISO_PATH) && isWin8IsoComplete(fs.statSync(KALI_ISO_PATH).size);
   if (!exists && !isDownloading) {
+    fs.writeFileSync(urlMarkerPath, `${KALI_ISO_URL}\n`, 'utf8');
     const scriptPath = '/root/Downloads/download-win8.sh';
     const scriptBody = `#!/usr/bin/env bash\nset -u\n${buildResumableIsoDownloadScript(
       tmpPath,

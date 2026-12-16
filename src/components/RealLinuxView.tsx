@@ -412,7 +412,7 @@ export function RealLinuxView({
         <>
           <img
             src={`data:${frame.mimeType};base64,${frame.data}`}
-            alt="Windows 8.1 x64 ISO live display"
+            alt="Windows 8.1 ISO live display"
             draggable={false}
             decoding="async"
             style={{
@@ -550,7 +550,7 @@ export function RealLinuxView({
             <p className="text-xs sm:text-sm text-slate-400">
               windows8.iso
               <span aria-hidden="true"> · </span>
-              <span className="font-mono-tabular">4.02 GB</span>
+              <span className="font-mono-tabular">3.11 GB</span>
             </p>
           </div>
 

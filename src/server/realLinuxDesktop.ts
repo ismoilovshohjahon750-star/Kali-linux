@@ -14,6 +14,7 @@ import type { AppId } from '../desktop/types.ts';
 import {
   KALI_DISK_PATH,
   KALI_ISO_PATH,
+  KALI_RAM_BACKING_PATH,
   cleanTemplateDesktopShell,
   ensureKaliIsoDownloaded,
   ensureQemuInstalled,
@@ -541,6 +542,15 @@ class RealLinuxDesktopManager {
         }
         const bootFlag = resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
+        let isoSizeBytes = 0;
+        try {
+          if (fs.existsSync(KALI_ISO_PATH)) {
+            isoSizeBytes = fs.statSync(KALI_ISO_PATH).size;
+          }
+        } catch {
+          isoSizeBytes = 0;
+        }
+
         const memInfo = readMemInfoMb();
         const profiles = buildQemuLaunchProfiles({
           isoPath: KALI_ISO_PATH,
@@ -548,6 +558,8 @@ class RealLinuxDesktopManager {
           bootFlag,
           availableRamMb: memInfo.availableRamMb || memInfo.totalRamMb || 2048,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
+          ramBackingPath: KALI_RAM_BACKING_PATH,
+          isoSizeBytes,
         });
 
         let launchedProc: ChildProcess | null = null;
@@ -559,6 +571,8 @@ class RealLinuxDesktopManager {
           const startedAt = Date.now();
           let qemuEarlyExit: number | null = null;
           let qemuStderr = '';
+
+          this.cleanupRamBackingFile();
 
           const qemuProc = this.spawnSafe('qemu-system-x86_64', profile.args, {
             env: qemuEnv,
@@ -581,6 +595,7 @@ class RealLinuxDesktopManager {
               this.qemuProc = null;
               this.qemuWindowId = null;
               this.cleanupStreamingProcesses();
+              this.cleanupRamBackingFile();
               const failedEarly = Date.now() - startedAt < 4000 && code !== 0 && code !== null;
               const isPostBootExit = launchedProc === qemuProc;
               if (isPostBootExit) {
@@ -972,6 +987,14 @@ class RealLinuxDesktopManager {
     ff?.kill('SIGTERM');
   }
 
+  private cleanupRamBackingFile(): void {
+    try {
+      fs.rmSync(KALI_RAM_BACKING_PATH, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+
   private cleanupAllProcesses(): void {
     this.cleanupStreamingProcesses();
     const q = this.qemuProc;
@@ -981,7 +1004,10 @@ class RealLinuxDesktopManager {
       q.kill('SIGTERM');
       setTimeout(() => {
         if (q.exitCode === null) q.kill('SIGKILL');
+        this.cleanupRamBackingFile();
       }, 1500).unref();
+    } else {
+      this.cleanupRamBackingFile();
     }
     const xvfb = this.xvfbProc;
     this.xvfbProc = null;

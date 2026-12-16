@@ -1,7 +1,8 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export const WIN8_ISO_EXPECTED_BYTES = 4320526336; // 4.02 GiB exact Win8.1_English_x64.iso
-export const WIN8_ISO_MIN_VALID_BYTES = 4300000000; // Reject truncated ISOs that trigger Setup 0xE0000100
+export const WIN8_ISO_EXPECTED_BYTES = 3339649024; // 3.11 GiB exact Win8.1_English_x32.iso
+export const WIN8_ISO_MIN_VALID_BYTES = 3300000000; // Accepts complete 3.11 GiB x86 or 4.02 GiB x64 ISO; rejects truncated ISOs
+export const WIN8_RAM_BACKING_PATH = '/root/VM/qemu-ram.bin';
 
 export interface ContainerMemInputs {
   procTotalMb: number;
@@ -16,25 +17,38 @@ export interface QemuLaunchOptions {
   bootFlag: 'once=d' | 'order=cd';
   availableRamMb: number;
   cpuCount?: number;
+  ramBackingPath?: string;
+  isoSizeBytes?: number;
 }
 
 export interface QemuLaunchProfile {
   label: string;
   displayBackend: 'gtk' | 'sdl';
   ramMb: number;
+  diskBackedRam: boolean;
   args: string[];
   extraEnv: Record<string, string>;
 }
 
 const UNLIMITED_CGROUP_BYTES = 1024 * 1024 * 1024 * 1024; // 1 TiB threshold
+const X64_ISO_SIZE_THRESHOLD_BYTES = 4_000_000_000;
 
 /**
  * Validates that windows8.iso is complete and not truncated.
- * Truncated Windows 8.1 x64 ISOs boot WinPE (boot.wim) cleanly but fail at "Setup is starting"
+ * Truncated Windows 8.1 ISOs boot WinPE (boot.wim) cleanly but fail at "Setup is starting"
  * with error 0xE0000100 when reading sources\install.wim.
  */
 export function isWin8IsoComplete(sizeBytes: number): boolean {
   return Number.isFinite(sizeBytes) && sizeBytes >= WIN8_ISO_MIN_VALID_BYTES;
+}
+
+/**
+ * Returns true when container RAM is too tight for pure anonymous RAM allocation (< 2560 MiB),
+ * e.g. Railway 723 MB RAM containers where 512 MB guest RAM causes Windows Setup 0xE0000100.
+ * Using file-backed shared memory lets Linux reclaim cold guest pages to disk instead of OOM-killing QEMU.
+ */
+export function shouldUseDiskBackedRam(availableRamMb: number): boolean {
+  return Number.isFinite(availableRamMb) && availableRamMb > 0 && availableRamMb < 2560;
 }
 
 /**
@@ -103,8 +117,7 @@ export function computeContainerRamMb(input: ContainerMemInputs): {
 }
 
 /**
- * Picks a safe guest RAM size in MiB that satisfies Windows 8.1 x64 Setup (1536–2048 MiB preferred)
- * without starving the container host (Node/Xvfb/FFmpeg) or hitting OOM.
+ * Picks a safe anonymous guest RAM size in MiB when running without disk-backed memory.
  */
 export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048): number {
   if (!Number.isFinite(availableRamMb) || availableRamMb <= 0) {
@@ -116,21 +129,46 @@ export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048)
 }
 
 /**
- * Builds ordered QEMU launch profiles using AHCI/SATA (prevents Windows 8.1 Setup 0xE0000100
- * caused by legacy IDE/ATAPI timeouts under TCG) with automatic SDL and minimal safe fallbacks.
+ * Builds ordered QEMU launch profiles using AHCI/SATA (prevents Windows 8.1 Setup 0xE0000100)
+ * and disk-backed memory-backend-file on low-RAM containers (e.g. Railway 723 MB RAM) so Windows
+ * Setup receives >= 1280 MB RAM without triggering Linux cgroup OOM kills.
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
-  const primaryRam = computeSafeGuestRamMb(opts.availableRamMb, 2048);
-  const fallbackRam = Math.max(1024, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
-  const minimalRam = Math.max(512, Math.min(1024, primaryRam));
+  const ramBackingPath = opts.ramBackingPath || WIN8_RAM_BACKING_PATH;
+  const useDiskBacked = shouldUseDiskBackedRam(opts.availableRamMb);
+  const isX64Iso = (opts.isoSizeBytes ?? 0) >= X64_ISO_SIZE_THRESHOLD_BYTES;
+
+  const primaryRam = useDiskBacked
+    ? isX64Iso
+      ? 1536
+      : 1280
+    : computeSafeGuestRamMb(opts.availableRamMb, 2048);
+  const fallbackRam = useDiskBacked
+    ? primaryRam
+    : Math.max(1024, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
+  const minimalRam = useDiskBacked ? 1024 : Math.max(512, Math.min(1024, primaryRam));
+
   const smp = Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
+  const tbSizeMb = useDiskBacked ? 64 : 128;
 
   const cdBootIndex = opts.bootFlag === 'once=d' ? 1 : 2;
   const hdBootIndex = opts.bootFlag === 'once=d' ? 2 : 1;
 
+  const buildMemoryArgs = (ramMb: number, diskBacked: boolean): string[] =>
+    diskBacked
+      ? [
+          '-m',
+          String(ramMb),
+          '-object',
+          `memory-backend-file,id=ram0,size=${ramMb}M,mem-path=${ramBackingPath},share=on`,
+          '-machine',
+          'pc,memory-backend=ram0',
+        ]
+      : ['-m', String(ramMb)];
+
   const ahciStorageArgs = [
     '-name',
-    'Windows 8 x64',
+    'Windows 8',
     '-rtc',
     'base=localtime',
     '-device',
@@ -153,7 +191,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
 
   const legacyIdeStorageArgs = [
     '-name',
-    'Windows 8 x64',
+    'Windows 8',
     '-rtc',
     'base=localtime',
     '-cdrom',
@@ -189,15 +227,15 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       label: 'gtk-ahci-primary',
       displayBackend: 'gtk',
       ramMb: primaryRam,
+      diskBackedRam: useDiskBacked,
       extraEnv: gtkEnv,
       args: [
         ...ahciStorageArgs,
-        '-m',
-        String(primaryRam),
+        ...buildMemoryArgs(primaryRam, useDiskBacked),
         '-smp',
         String(smp),
         '-accel',
-        'tcg,thread=multi',
+        `tcg,thread=multi,tb-size=${tbSizeMb}`,
         '-cpu',
         'qemu64,+cx16,+lahf_lm,+popcnt,+sse4.1,+sse4.2',
         '-display',
@@ -212,15 +250,15 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       label: 'sdl-ahci-fallback',
       displayBackend: 'sdl',
       ramMb: fallbackRam,
+      diskBackedRam: useDiskBacked,
       extraEnv: sdlEnv,
       args: [
         ...ahciStorageArgs,
-        '-m',
-        String(fallbackRam),
+        ...buildMemoryArgs(fallbackRam, useDiskBacked),
         '-smp',
         String(smp),
         '-accel',
-        'tcg,thread=multi',
+        `tcg,thread=multi,tb-size=${tbSizeMb}`,
         '-cpu',
         'qemu64,+cx16,+lahf_lm',
         '-display',
@@ -235,6 +273,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       label: 'gtk-minimal-safe',
       displayBackend: 'gtk',
       ramMb: minimalRam,
+      diskBackedRam: false,
       extraEnv: gtkEnv,
       args: [
         ...legacyIdeStorageArgs,
@@ -243,7 +282,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         '-smp',
         '1',
         '-accel',
-        'tcg',
+        'tcg,tb-size=64',
         '-cpu',
         'qemu64,+cx16,+lahf_lm',
         '-display',
@@ -294,9 +333,10 @@ export function formatIsoDownloadStageText(
   totalBytes = WIN8_ISO_EXPECTED_BYTES,
 ): string {
   const safePart = Math.max(0, Math.floor(partBytes || 0));
+  const totalLabel = totalBytes >= X64_ISO_SIZE_THRESHOLD_BYTES ? '4.02 GB' : '3.11 GB';
   if (safePart <= 0) {
-    return 'Windows 8.1 x64 ISO fayli yuklab olinmoqda (4.02 GB)...';
+    return `Windows 8.1 ISO fayli yuklab olinmoqda (${totalLabel})...`;
   }
   const pct = Math.min(99, Math.max(1, Math.round((safePart / totalBytes) * 100)));
-  return `Windows 8.1 x64 ISO yuklanmoqda: ${formatBytesCompact(safePart)} / 4.02 GB (${pct}%)`;
+  return `Windows 8.1 ISO yuklanmoqda: ${formatBytesCompact(safePart)} / ${totalLabel} (${pct}%)`;
 }

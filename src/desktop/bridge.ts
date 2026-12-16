@@ -119,7 +119,7 @@ export function createInitialLinuxStatus(isoReady = false): LinuxDesktopStatus {
     isoReady,
     vmRunning: false,
     display: ':99',
-    osName: 'Windows 8 x64 ISO',
+    osName: 'Windows 8.1 ISO',
     screenWidth: 1280,
     screenHeight: 720,
     fps: 0,
