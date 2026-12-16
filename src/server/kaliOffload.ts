@@ -63,6 +63,7 @@ export interface KaliOffloadStatus {
 }
 
 export const KALI_ISO_PATH = '/root/Downloads/windows8.iso';
+export const KALI_ISO_WIMINFO_PATH = '/root/Downloads/windows8.wiminfo.txt';
 export const WIN8_DISK_URL_CONFIG_PATH = '/root/VM/disk-url.txt';
 export const WIN8_DISK_DOWNLOADED_URL_PATH = '/root/VM/win8-disk.qcow2.url';
 export const WIN8_DISK_TOTAL_BYTES_PATH = '/root/VM/win8-disk.qcow2.total';
@@ -552,26 +553,36 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
   let wimInfoText = '';
 
   try {
-    fs.rmSync(tmpWimDir, { recursive: true, force: true });
-    fs.mkdirSync(tmpWimDir, { recursive: true });
-    await execFileAsync(
-      '7z',
-      ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
-      { timeout: 60000 },
-    );
-    const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
-      ? path.posix.join(tmpWimDir, 'install.wim')
-      : fs.existsSync(path.posix.join(tmpWimDir, 'install.esd'))
-        ? path.posix.join(tmpWimDir, 'install.esd')
-        : '';
-    if (candidate) {
-      const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 20000 });
-      wimInfoText = stdout;
+    if (fs.existsSync(KALI_ISO_WIMINFO_PATH)) {
+      wimInfoText = fs.readFileSync(KALI_ISO_WIMINFO_PATH, 'utf8');
     }
   } catch {
-    // Fallback to default x86 Windows 8.1 edition if WIM inspection isn't available
-  } finally {
-    fs.rmSync(tmpWimDir, { recursive: true, force: true });
+    wimInfoText = '';
+  }
+
+  if (!wimInfoText.trim()) {
+    try {
+      fs.rmSync(tmpWimDir, { recursive: true, force: true });
+      fs.mkdirSync(tmpWimDir, { recursive: true });
+      await execFileAsync(
+        '7z',
+        ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
+        { timeout: 60000 },
+      );
+      const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
+        ? path.posix.join(tmpWimDir, 'install.wim')
+        : fs.existsSync(path.posix.join(tmpWimDir, 'install.esd'))
+          ? path.posix.join(tmpWimDir, 'install.esd')
+          : '';
+      if (candidate) {
+        const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 20000 });
+        wimInfoText = stdout;
+      }
+    } catch {
+      // Fallback to default x86 Windows 8.1 edition if WIM inspection isn't available
+    } finally {
+      fs.rmSync(tmpWimDir, { recursive: true, force: true });
+    }
   }
 
   const edition = detectWin8WimEdition(wimInfoText);
