@@ -270,7 +270,7 @@ export default function App() {
     setLinuxStatus((prev) => ({
       ...prev,
       phase: 'installing',
-      stageText: 'Virtual mashina va Kali ISO tayyorlanmoqda...',
+      stageText: 'Virtual mashina va Windows 8 ISO tayyorlanmoqda...',
       error: null,
     }));
     try {
@@ -284,7 +284,7 @@ export default function App() {
         error?: string;
       } | null;
       if (!res.ok) {
-        throw new Error(data?.error || 'Kali Linux ISO ni ishga tushirib bo‘lmadi.');
+        throw new Error(data?.error || 'Windows 8 virtual mashinasini ishga tushirib bo‘lmadi.');
       }
       if (data?.status) {
         setLinuxStatus(data.status);
@@ -296,7 +296,7 @@ export default function App() {
         phase: 'error',
         running: false,
         stageText: null,
-        error: (err as Error)?.message || 'Kali Linux ISO ishga tushishda xatolik.',
+        error: (err as Error)?.message || 'Windows 8 ishga tushishda xatolik.',
       }));
     } finally {
       setStartingVm(false);

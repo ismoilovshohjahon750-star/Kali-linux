@@ -1,5 +1,6 @@
 import { exec, execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import { promisify } from 'node:util';
 import {
   buildNonInteractiveAptInstallCmd,
@@ -16,7 +17,15 @@ import {
   cleanTemplateDesktopShell,
   ensureKaliIsoDownloaded,
   ensureQemuInstalled,
+  ensureWin8DiskReady,
+  isIsoDownloadActive,
+  readMemInfoMb,
 } from './kaliOffload.ts';
+import {
+  buildQemuLaunchProfiles,
+  extractQemuErrorDetail,
+  formatIsoDownloadStageText,
+} from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -59,6 +68,7 @@ class RealLinuxDesktopManager {
   private startingPromise: Promise<LinuxDesktopStatus> | null = null;
   private installCorePromise: Promise<boolean> | null = null;
   private aptQueue: Promise<unknown> = Promise.resolve();
+  private isoDownloadWatcher: ReturnType<typeof setInterval> | null = null;
 
   private hasIsoOnDisk(): boolean {
     try {
@@ -185,18 +195,88 @@ class RealLinuxDesktopManager {
     }
   }
 
-  private env(): NodeJS.ProcessEnv {
+  private env(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    try {
+      fs.mkdirSync('/tmp/runtime-root', { recursive: true, mode: 0o700 });
+    } catch {
+      // ignore
+    }
     return {
       ...process.env,
       DISPLAY,
       HOME: '/root',
+      XDG_RUNTIME_DIR: '/tmp/runtime-root',
+      ...(extra ?? {}),
     };
+  }
+
+  private clearIsoDownloadWatcher(): void {
+    if (this.isoDownloadWatcher) {
+      clearInterval(this.isoDownloadWatcher);
+      this.isoDownloadWatcher = null;
+    }
+  }
+
+  private startIsoDownloadWatcher(forceIsoBoot: boolean): void {
+    this.clearIsoDownloadWatcher();
+    const partPath = `${KALI_ISO_PATH}.part`;
+
+    const updateProgress = async () => {
+      if (this.hasIsoOnDisk()) {
+        this.clearIsoDownloadWatcher();
+        void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
+        return;
+      }
+
+      let partBytes = 0;
+      try {
+        if (fs.existsSync(partPath)) {
+          partBytes = fs.statSync(partPath).size;
+        }
+      } catch {
+        partBytes = 0;
+      }
+
+      const active = await isIsoDownloadActive();
+      if (!active && !this.hasIsoOnDisk()) {
+        // Re-check once more in case mv just completed
+        if (fs.existsSync(KALI_ISO_PATH) && this.hasIsoOnDisk()) {
+          this.clearIsoDownloadWatcher();
+          void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
+          return;
+        }
+        this.clearIsoDownloadWatcher();
+        this.status = {
+          ...createInitialLinuxStatus(false),
+          phase: 'error',
+          error: 'Windows 8 ISO yuklab olish to‘xtab qoldi. Qayta boshlash tugmasini bosing.',
+        };
+        this.emitStatus();
+        return;
+      }
+
+      this.status = {
+        ...this.status,
+        phase: 'installing',
+        running: false,
+        isoReady: false,
+        stageText: formatIsoDownloadStageText(partBytes),
+        error: null,
+      };
+      this.emitStatus();
+    };
+
+    void updateProgress();
+    this.isoDownloadWatcher = setInterval(() => {
+      void updateProgress();
+    }, 2500);
+    this.isoDownloadWatcher.unref?.();
   }
 
   private spawnSafe(cmd: string, args: string[], opts: SpawnOptions): ChildProcess {
     const child = spawn(cmd, args, opts);
     child.on('error', (err) => {
-      console.error(`[Kali QEMU] Spawn error (${cmd}):`, (err as Error).message);
+      console.error(`[Win8 QEMU] Spawn error (${cmd}):`, (err as Error).message);
     });
     return child;
   }
@@ -357,10 +437,29 @@ class RealLinuxDesktopManager {
         };
         this.emitStatus();
 
-        await ensureKaliIsoDownloaded();
+        await ensureKaliIsoDownloaded().catch(() => {});
         if (!this.hasIsoOnDisk()) {
-          throw new Error('Windows 8 ISO fayli topilmadi yoki to‘liq yuklanmadi.');
+          const partPath = `${KALI_ISO_PATH}.part`;
+          let partBytes = 0;
+          try {
+            if (fs.existsSync(partPath)) partBytes = fs.statSync(partPath).size;
+          } catch {
+            partBytes = 0;
+          }
+          this.status = {
+            ...this.status,
+            phase: 'installing',
+            running: false,
+            isoReady: false,
+            stageText: formatIsoDownloadStageText(partBytes),
+            error: null,
+          };
+          this.emitStatus();
+          this.startIsoDownloadWatcher(Boolean(opts?.forceIsoBoot));
+          return this.getStatus();
         }
+
+        this.clearIsoDownloadWatcher();
 
         this.status = {
           ...this.status,
@@ -407,10 +506,30 @@ class RealLinuxDesktopManager {
           throw new Error('Xvfb :99 displey ulanishiga javob bermadi.');
         }
 
-        const env = this.env();
-        await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], { env }).catch(() => {});
+        const baseEnv = this.env();
+        await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], { env: baseEnv }).catch(
+          () => {},
+        );
 
-        // Determine whether Windows has already been installed onto qcow2 disk or should boot ISO installer
+        // Kill any stray QEMU process holding the qcow2 write lock before checking/creating disk
+        await execFileAsync('pkill', ['-x', 'qemu-system-x86_64']).catch(() => {});
+        for (let w = 0; w < 10; w++) {
+          const alive = await execAsync('pgrep -x qemu-system-x86_64 || true')
+            .then((r) => Boolean(r.stdout.trim()))
+            .catch(() => false);
+          if (!alive) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        await execFileAsync('pkill', ['-9', '-x', 'qemu-system-x86_64']).catch(() => {});
+        await new Promise((r) => setTimeout(r, 100));
+
+        // Always verify or create a healthy qcow2 virtual disk before spawning QEMU
+        try {
+          await ensureWin8DiskReady();
+        } catch (diskErr) {
+          throw new Error(`Virtual diskni yaratib bo‘lmadi: ${(diskErr as Error).message}`);
+        }
+
         let diskSizeBytes = 0;
         try {
           if (fs.existsSync(KALI_DISK_PATH)) {
@@ -421,99 +540,135 @@ class RealLinuxDesktopManager {
         }
         const bootFlag = resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
-        // Kill any stray Windows QEMU process so only one clean managed instance runs
-        await execFileAsync('pkill', ['-f', '^qemu-system-x86_64.*windows8\\.iso']).catch(
-          () => {},
-        );
-        await new Promise((r) => setTimeout(r, 150));
-
-        const startedAt = Date.now();
-        let qemuEarlyExit: number | null = null;
-        const qemuProc = this.spawnSafe(
-          'qemu-system-x86_64',
-          [
-            '-name',
-            'Windows 8 x64',
-            '-m',
-            '2048',
-            '-smp',
-            '2',
-            '-accel',
-            'tcg,thread=multi',
-            '-cpu',
-            'qemu64',
-            '-cdrom',
-            KALI_ISO_PATH,
-            '-drive',
-            `file=${KALI_DISK_PATH},format=qcow2,if=ide`,
-            '-boot',
-            bootFlag,
-            '-usb',
-            '-device',
-            'usb-tablet',
-            '-vga',
-            'std',
-            '-display',
-            'gtk,gl=off,show-menubar=off,zoom-to-fit=on',
-            '-full-screen',
-            '-net',
-            'nic,model=e1000',
-            '-net',
-            'user',
-          ],
-          { env, stdio: 'ignore' },
-        );
-        this.qemuProc = qemuProc;
-
-        qemuProc.once('exit', (code) => {
-          qemuEarlyExit = code ?? 0;
-          if (this.qemuProc === qemuProc) {
-            this.qemuProc = null;
-            this.qemuWindowId = null;
-            this.cleanupStreamingProcesses();
-            const failedEarly = Date.now() - startedAt < 4000 && code !== 0 && code !== null;
-            this.latestFrame = null;
-            this.lastBroadcastJpeg = null;
-            this.status = {
-              ...createInitialLinuxStatus(this.hasIsoOnDisk()),
-              phase: failedEarly ? 'error' : 'idle',
-              error: failedEarly ? `QEMU virtual mashina to‘xtab qoldi (kod: ${code}).` : null,
-            };
-            this.emitStatus();
-          }
+        const memInfo = readMemInfoMb();
+        const profiles = buildQemuLaunchProfiles({
+          isoPath: KALI_ISO_PATH,
+          diskPath: KALI_DISK_PATH,
+          bootFlag,
+          availableRamMb: memInfo.availableRamMb || memInfo.totalRamMb || 2048,
+          cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
         });
 
-        // Wait for QEMU GTK window to map onto bare Xvfb :99 and fill 1280x720 fullscreen
-        for (let i = 0; i < 45; i++) {
-          if (qemuEarlyExit !== null) {
-            throw new Error(`QEMU ishga tushishda to‘xtab qoldi (kod: ${qemuEarlyExit}).`);
-          }
-          if (qemuProc.pid) {
-            try {
-              const { stdout } = await execFileAsync(
-                'xdotool',
-                ['search', '--onlyvisible', '--pid', String(qemuProc.pid)],
-                { env },
-              );
-              const wid = stdout
-                .trim()
-                .split(/\s+/)
-                .filter(Boolean)
-                .pop();
-              if (wid) {
-                this.qemuWindowId = wid;
-                await execFileAsync(
-                  'xdotool',
-                  ['windowmove', wid, '0', '0', 'windowsize', wid, String(SCREEN_W), String(SCREEN_H), 'windowactivate', wid],
-                  { env },
-                ).catch(() => {});
-                break;
+        let launchedProc: ChildProcess | null = null;
+        let lastErrorDetail = 'kod: 1';
+
+        for (let attemptIdx = 0; attemptIdx < profiles.length; attemptIdx++) {
+          const profile = profiles[attemptIdx];
+          const qemuEnv = this.env(profile.extraEnv);
+          const startedAt = Date.now();
+          let qemuEarlyExit: number | null = null;
+          let qemuStderr = '';
+
+          const qemuProc = this.spawnSafe('qemu-system-x86_64', profile.args, {
+            env: qemuEnv,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          this.qemuProc = qemuProc;
+
+          qemuProc.stderr?.on('data', (chunk) => {
+            const text = chunk.toString('utf8');
+            qemuStderr = (qemuStderr + text).slice(-2500);
+            console.error(`[QEMU ${profile.label} stderr]`, text.trim());
+          });
+          qemuProc.stdout?.on('data', (chunk) => {
+            console.log(`[QEMU ${profile.label} stdout]`, chunk.toString('utf8').trim());
+          });
+
+          qemuProc.once('exit', (code) => {
+            qemuEarlyExit = code ?? 0;
+            if (this.qemuProc === qemuProc) {
+              this.qemuProc = null;
+              this.qemuWindowId = null;
+              this.cleanupStreamingProcesses();
+              const failedEarly = Date.now() - startedAt < 4000 && code !== 0 && code !== null;
+              const isPostBootExit = launchedProc === qemuProc;
+              if (isPostBootExit) {
+                this.latestFrame = null;
+                this.lastBroadcastJpeg = null;
+                const detailMsg = extractQemuErrorDetail(qemuStderr, code);
+                this.status = {
+                  ...createInitialLinuxStatus(this.hasIsoOnDisk()),
+                  phase: failedEarly ? 'error' : 'idle',
+                  error: failedEarly ? `QEMU virtual mashina to‘xtab qoldi (${detailMsg}).` : null,
+                };
+                this.emitStatus();
               }
-            } catch {
-              // window not visible yet
             }
+          });
+
+          // Wait for QEMU window to map onto Xvfb :99 and fill 1280x720 fullscreen
+          let mappedWindow = false;
+          for (let i = 0; i < 45; i++) {
+            if (qemuEarlyExit !== null) {
+              lastErrorDetail = extractQemuErrorDetail(qemuStderr, qemuEarlyExit);
+              console.warn(`[QEMU ${profile.label}] exited early (${lastErrorDetail}), trying fallback if available.`);
+              break;
+            }
+            if (qemuProc.pid) {
+              try {
+                let wid: string | undefined;
+                try {
+                  const { stdout } = await execFileAsync(
+                    'xdotool',
+                    ['search', '--onlyvisible', '--pid', String(qemuProc.pid)],
+                    { env: qemuEnv },
+                  );
+                  wid = stdout.trim().split(/\s+/).filter(Boolean).pop();
+                } catch {
+                  // fallback to window name search (e.g. SDL/GTK parent mismatch)
+                  const { stdout } = await execFileAsync(
+                    'xdotool',
+                    ['search', '--onlyvisible', '--name', 'Windows 8'],
+                    { env: qemuEnv },
+                  );
+                  wid = stdout.trim().split(/\s+/).filter(Boolean).pop();
+                }
+
+                if (wid) {
+                  this.qemuWindowId = wid;
+                  mappedWindow = true;
+                  await execFileAsync(
+                    'xdotool',
+                    [
+                      'windowmove',
+                      wid,
+                      '0',
+                      '0',
+                      'windowsize',
+                      wid,
+                      String(SCREEN_W),
+                      String(SCREEN_H),
+                      'windowactivate',
+                      wid,
+                    ],
+                    { env: qemuEnv },
+                  ).catch(() => {});
+                  break;
+                }
+              } catch {
+                // window not visible yet
+              }
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+
+          if (qemuEarlyExit === null) {
+            launchedProc = qemuProc;
+            if (!mappedWindow) {
+              console.warn(`[QEMU ${profile.label}] running (pid ${qemuProc.pid}) without xdotool wid match.`);
+            }
+            break;
+          }
+
+          // Clean up failed process before trying next fallback profile
+          if (this.qemuProc === qemuProc) {
+            this.qemuProc = null;
           }
           await new Promise((r) => setTimeout(r, 200));
+        }
+
+        if (!launchedProc) {
+          throw new Error(`QEMU ishga tushishda to‘xtab qoldi (${lastErrorDetail}).`);
         }
 
         if (this.viewerCount > 0) {
@@ -534,14 +689,16 @@ class RealLinuxDesktopManager {
 
         await this.captureScreenshotFrame(true).catch(() => {});
         if (bootFlag === 'once=d') {
-          setTimeout(() => {
-            if (this.status.running) {
-              void this.focusQemuWindow()
-                .then(() => execFileAsync('xdotool', ['key', 'Shift_L'], { env: this.env() }))
-                .then(() => this.pushLiveFrame(120))
-                .catch(() => {});
-            }
-          }, 2200).unref?.();
+          for (const delay of [1600, 3200]) {
+            setTimeout(() => {
+              if (this.status.running) {
+                void this.focusQemuWindow()
+                  .then(() => execFileAsync('xdotool', ['key', 'space'], { env: this.env() }))
+                  .then(() => this.pushLiveFrame(120))
+                  .catch(() => {});
+              }
+            }, delay).unref?.();
+          }
         }
         setTimeout(() => {
           if (this.status.running) {
@@ -831,6 +988,7 @@ class RealLinuxDesktopManager {
   }
 
   shutdown(): LinuxDesktopStatus {
+    this.clearIsoDownloadWatcher();
     this.status = createInitialLinuxStatus(this.hasIsoOnDisk());
     this.cleanupAllProcesses();
     this.latestFrame = null;

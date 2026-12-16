@@ -8,6 +8,7 @@ import {
   isSafeKaliRestorePath,
   normalizePosixRootPath,
 } from '../utils/kaliOffloadLogic.ts';
+import { computeContainerRamMb } from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -40,15 +41,36 @@ export interface KaliOffloadStatus {
 
 export const KALI_ISO_PATH = '/root/Downloads/windows8.iso';
 
-function readMemInfoMb(): { totalRamMb: number; availableRamMb: number } {
+function readNumericCgroupFile(filePath: string): number | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw || raw === 'max') return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readMemInfoMb(): { totalRamMb: number; availableRamMb: number } {
   try {
     const raw = fs.readFileSync('/proc/meminfo', 'utf8');
     const totalKb = Number(raw.match(/MemTotal:\s+(\d+)/)?.[1] || 0);
     const availKb = Number(raw.match(/MemAvailable:\s+(\d+)/)?.[1] || 0);
-    return {
-      totalRamMb: Math.round(totalKb / 1024),
-      availableRamMb: Math.round(availKb / 1024),
-    };
+    const cgroupLimitBytes =
+      readNumericCgroupFile('/sys/fs/cgroup/memory.max') ??
+      readNumericCgroupFile('/sys/fs/cgroup/memory/memory.limit_in_bytes');
+    const cgroupUsageBytes =
+      readNumericCgroupFile('/sys/fs/cgroup/memory.current') ??
+      readNumericCgroupFile('/sys/fs/cgroup/memory/memory.usage_in_bytes');
+
+    return computeContainerRamMb({
+      procTotalMb: Math.round(totalKb / 1024),
+      procAvailableMb: Math.round(availKb / 1024),
+      cgroupLimitBytes,
+      cgroupUsageBytes,
+    });
   } catch {
     return { totalRamMb: 0, availableRamMb: 0 };
   }
@@ -298,12 +320,21 @@ export function cleanTemplateDesktopShell(): void {
 let isoDownloadPromise: Promise<KaliOffloadStatus> | null = null;
 let qemuInstallPromise: Promise<void> | null = null;
 
-export async function ensureQemuInstalled(): Promise<void> {
+async function hasQemuWithGuiDisplay(): Promise<boolean> {
   try {
-    await execAsync('command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v qemu-img >/dev/null 2>&1');
-    return;
+    const { stdout } = await execAsync(
+      'command -v qemu-system-x86_64 >/dev/null 2>&1 && command -v qemu-img >/dev/null 2>&1 && qemu-system-x86_64 -display help 2>&1',
+      { timeout: 10000 },
+    );
+    return /\b(gtk|sdl)\b/i.test(stdout);
   } catch {
-    // missing qemu binaries
+    return false;
+  }
+}
+
+export async function ensureQemuInstalled(): Promise<void> {
+  if (await hasQemuWithGuiDisplay()) {
+    return;
   }
 
   if (qemuInstallPromise) return qemuInstallPromise;
@@ -311,8 +342,11 @@ export async function ensureQemuInstalled(): Promise<void> {
     try {
       await execAsync(
         'while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 1; done; DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-gui qemu-utils && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb',
-        { timeout: 240000 },
+        { timeout: 300000 },
       );
+      if (!(await hasQemuWithGuiDisplay())) {
+        throw new Error('QEMU yoki qemu-system-gui displey moduli o‘rnatilmadi.');
+      }
     } finally {
       qemuInstallPromise = null;
     }
@@ -321,15 +355,49 @@ export async function ensureQemuInstalled(): Promise<void> {
   return qemuInstallPromise;
 }
 
+export async function ensureWin8DiskReady(): Promise<void> {
+  fs.mkdirSync(path.posix.dirname(KALI_DISK_PATH), { recursive: true });
+  let needsCreate = !fs.existsSync(KALI_DISK_PATH);
+  if (!needsCreate) {
+    try {
+      const st = fs.statSync(KALI_DISK_PATH);
+      if (!st.isFile() || st.size < 65536) {
+        fs.rmSync(KALI_DISK_PATH, { force: true });
+        needsCreate = true;
+      } else {
+        await execFileAsync('qemu-img', ['info', KALI_DISK_PATH], { timeout: 10000 });
+      }
+    } catch {
+      try {
+        fs.rmSync(KALI_DISK_PATH, { force: true });
+      } catch {}
+      needsCreate = true;
+    }
+  }
+  if (needsCreate) {
+    await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '20G'], {
+      timeout: 30000,
+    });
+  }
+}
+
+export async function isIsoDownloadActive(): Promise<boolean> {
+  return execAsync('pgrep -f "windows8\\.iso\\.part" || true')
+    .then((r) => Boolean(r.stdout.trim()))
+    .catch(() => false);
+}
+
 export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadStatus> {
   fs.mkdirSync('/root/Downloads', { recursive: true });
   fs.mkdirSync('/root/VM', { recursive: true });
   cleanTemplateDesktopShell();
 
   const tmpPath = `${KALI_ISO_PATH}.part`;
-  const isDownloading = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
-    .then((r) => Boolean(r.stdout.trim()))
-    .catch(() => false);
+  const isDownloading = await isIsoDownloadActive();
+
+  if (!isDownloading && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size < 1024 * 1024) {
+    fs.rmSync(tmpPath, { force: true });
+  }
 
   const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024;
   if (!exists && !isDownloading) {
@@ -338,13 +406,7 @@ export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadSta
     );
   }
 
-  try {
-    if (!fs.existsSync(KALI_DISK_PATH)) {
-      await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '16G']).catch(() => {});
-    }
-  } catch {
-    // ignore
-  }
+  await ensureWin8DiskReady().catch(() => {});
 
   return getKaliOffloadStatus();
 }
@@ -364,51 +426,9 @@ export async function ensureKaliIsoDownloaded(): Promise<KaliOffloadStatus> {
         fs.rmSync(oldKaliIso, { force: true });
       }
 
-      const tmpPath = `${KALI_ISO_PATH}.part`;
-      const isDownloading = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
-        .then((r) => Boolean(r.stdout.trim()))
-        .catch(() => false);
-
-      if (!isDownloading && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size < 1024 * 1024) {
-        fs.rmSync(tmpPath, { force: true });
-      }
-
-      const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024;
-      if (!exists) {
-        if (!isDownloading) {
-          await execAsync(
-            `curl -fsSL -C - --retry 5 --retry-delay 2 --connect-timeout 30 --max-time 1800 -o '${tmpPath}' '${KALI_ISO_URL}' && mv '${tmpPath}' '${KALI_ISO_PATH}'`,
-            { timeout: 1900000 },
-          );
-        } else {
-          // Wait for the active background download to finish or promote
-          for (let i = 0; i < 3600; i++) {
-            if (fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024) {
-              break;
-            }
-            const stillActive = await execAsync('pgrep -f "windows8\\.iso\\.part" || true')
-              .then((r) => Boolean(r.stdout.trim()))
-              .catch(() => false);
-            if (!stillActive) {
-              if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 500 * 1024 * 1024) {
-                fs.renameSync(tmpPath, KALI_ISO_PATH);
-              }
-              break;
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-        }
-      }
-
+      await triggerKaliIsoDownloadBackground();
       await ensureQemuInstalled().catch(() => {});
-
-      try {
-        if (!fs.existsSync(KALI_DISK_PATH)) {
-          await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '16G']).catch(() => {});
-        }
-      } catch {
-        // ignore
-      }
+      await ensureWin8DiskReady().catch(() => {});
 
       return getKaliOffloadStatus();
     } finally {
