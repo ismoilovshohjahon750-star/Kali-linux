@@ -131,6 +131,7 @@ class RealLinuxDesktopManager {
   }
 
   setViewerCount(count: number): void {
+    const prevCount = this.viewerCount;
     const nextCount = Math.max(0, Math.floor(count));
     this.viewerCount = nextCount;
 
@@ -139,8 +140,13 @@ class RealLinuxDesktopManager {
         clearTimeout(this.ffmpegIdleTimer);
         this.ffmpegIdleTimer = null;
       }
-      if (this.status.running && !this.ffmpegProc) {
-        this.startFfmpegGrabber();
+      if (this.status.running) {
+        if (!this.ffmpegProc) {
+          this.startFfmpegGrabber();
+        }
+        if (prevCount === 0) {
+          void this.captureScreenshotFrame(true).catch(() => {});
+        }
       }
       return;
     }
@@ -867,11 +873,13 @@ class RealLinuxDesktopManager {
             }, delay).unref?.();
           }
         }
-        setTimeout(() => {
-          if (this.status.running) {
-            void this.captureScreenshotFrame(true).catch(() => {});
-          }
-        }, 1200).unref?.();
+        for (const refreshDelay of [1200, 12000, 30000]) {
+          setTimeout(() => {
+            if (this.status.running) {
+              void this.captureScreenshotFrame(true).catch(() => {});
+            }
+          }, refreshDelay).unref?.();
+        }
 
         return this.getStatus();
       } catch (err) {

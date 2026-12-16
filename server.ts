@@ -1072,13 +1072,29 @@ async function startServer() {
     realWin10Bridge.setExecutionTarget('linux');
     cleanTemplateDesktopShell();
 
-    // Auto-prefetch pre-installed Windows 8.1 .qcow2 disk in background when WIN8_DISK_URL is configured
+    const autoBootEnabled =
+      String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== '0' &&
+      String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== 'false';
     const diskCfg = getConfiguredDiskUrl();
-    if (diskCfg.url && !isPreinstalledDiskOnDisk()) {
+
+    if (isPreinstalledDiskOnDisk()) {
+      if (autoBootEnabled) {
+        console.log('[Win8 AutoBoot] Pre-installed Windows 8.1 disk found -> booting Desktop...');
+        void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
+          console.error('[Win8 AutoBoot] Startup boot failed:', (err as Error).message);
+        });
+      }
+    } else if (diskCfg.url) {
       console.log(`[Win8 Disk] Pre-fetching pre-installed disk from ${diskCfg.source} URL...`);
-      void triggerPreinstalledDiskDownloadBackground().catch((err) => {
-        console.error('[Win8 Disk] Background prefetch failed:', (err as Error).message);
-      });
+      void triggerPreinstalledDiskDownloadBackground()
+        .then(() => {
+          if (autoBootEnabled) {
+            void realLinuxDesktop.startIsoInstallAndBoot().catch(() => {});
+          }
+        })
+        .catch((err) => {
+          console.error('[Win8 Disk] Background prefetch failed:', (err as Error).message);
+        });
     }
   });
 }
