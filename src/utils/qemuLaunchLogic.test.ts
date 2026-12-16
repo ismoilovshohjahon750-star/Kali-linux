@@ -1,12 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  WIN8_ISO_EXPECTED_BYTES,
+  WIN8_ISO_MIN_VALID_BYTES,
   buildQemuLaunchProfiles,
+  buildResumableIsoDownloadScript,
   computeContainerRamMb,
   computeSafeGuestRamMb,
   extractQemuErrorDetail,
   formatIsoDownloadStageText,
+  isWin8IsoComplete,
 } from './qemuLaunchLogic.ts';
+
+test('isWin8IsoComplete rejects truncated ISOs that trigger Windows Setup 0xE0000100', () => {
+  assert.equal(isWin8IsoComplete(0), false);
+  assert.equal(isWin8IsoComplete(800 * 1024 * 1024), false);
+  assert.equal(isWin8IsoComplete(2 * 1024 * 1024 * 1024), false);
+  assert.equal(isWin8IsoComplete(WIN8_ISO_MIN_VALID_BYTES - 1), false);
+  assert.equal(isWin8IsoComplete(WIN8_ISO_MIN_VALID_BYTES), true);
+  assert.equal(isWin8IsoComplete(WIN8_ISO_EXPECTED_BYTES), true);
+});
+
+test('buildResumableIsoDownloadScript verifies minimum byte size before moving .part to final ISO', () => {
+  const script = buildResumableIsoDownloadScript(
+    '/root/Downloads/windows8.iso.part',
+    '/root/Downloads/windows8.iso',
+    'https://archive.org/download/win-8.1-english-x-64_202505/Win8.1_English_x64.iso',
+  );
+  assert.match(script, /curl -fL -C -/);
+  assert.match(script, /MIN_BYTES=4300000000/);
+  assert.match(script, /mv -f "\$PART" "\$FINAL"/);
+});
 
 test('computeContainerRamMb respects container cgroup limits smaller than host /proc/meminfo', () => {
   const res = computeContainerRamMb({
@@ -32,26 +56,37 @@ test('computeContainerRamMb ignores unlimited cgroup sentinel values', () => {
 
 test('computeSafeGuestRamMb reserves host headroom and clamps safely', () => {
   assert.equal(computeSafeGuestRamMb(3300), 2048);
-  assert.equal(computeSafeGuestRamMb(1536), 1088);
+  assert.equal(computeSafeGuestRamMb(1920), 1536);
   assert.equal(computeSafeGuestRamMb(900), 576);
   assert.equal(computeSafeGuestRamMb(400), 512);
 });
 
-test('buildQemuLaunchProfiles produces primary gtk, sdl fallback, and minimal safe profiles', () => {
-  const profiles = buildQemuLaunchProfiles({
+test('buildQemuLaunchProfiles uses AHCI/SATA primary & SDL fallback with correct bootindex', () => {
+  const isoBoot = buildQemuLaunchProfiles({
     isoPath: '/root/Downloads/windows8.iso',
     diskPath: '/root/VM/win8-disk.qcow2',
     bootFlag: 'once=d',
     availableRamMb: 3200,
     cpuCount: 2,
   });
-  assert.equal(profiles.length, 3);
-  assert.equal(profiles[0].displayBackend, 'gtk');
-  assert.equal(profiles[0].ramMb, 2048);
-  assert.ok(profiles[0].args.includes('qemu64,+cx16,+lahf_lm,+popcnt,+sse4.1,+sse4.2'));
-  assert.equal(profiles[1].displayBackend, 'sdl');
-  assert.equal(profiles[2].label, 'gtk-minimal-safe');
-  assert.ok(profiles[2].args.includes('-nic'));
+  assert.equal(isoBoot.length, 3);
+  assert.equal(isoBoot[0].label, 'gtk-ahci-primary');
+  assert.equal(isoBoot[0].ramMb, 2048);
+  assert.ok(isoBoot[0].args.includes('ahci,id=ahci'));
+  assert.ok(isoBoot[0].args.includes('ide-cd,drive=cd0,bus=ahci.1,bootindex=1'));
+  assert.ok(isoBoot[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=2'));
+  assert.equal(isoBoot[1].displayBackend, 'sdl');
+  assert.equal(isoBoot[2].label, 'gtk-minimal-safe');
+
+  const diskBoot = buildQemuLaunchProfiles({
+    isoPath: '/root/Downloads/windows8.iso',
+    diskPath: '/root/VM/win8-disk.qcow2',
+    bootFlag: 'order=cd',
+    availableRamMb: 3200,
+    cpuCount: 2,
+  });
+  assert.ok(diskBoot[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=1'));
+  assert.ok(diskBoot[0].args.includes('ide-cd,drive=cd0,bus=ahci.1,bootindex=2'));
 });
 
 test('extractQemuErrorDetail filters benign GTK/DBus warnings and surfaces real QEMU errors', () => {

@@ -25,6 +25,7 @@ import {
   buildQemuLaunchProfiles,
   extractQemuErrorDetail,
   formatIsoDownloadStageText,
+  isWin8IsoComplete,
 } from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
@@ -72,7 +73,7 @@ class RealLinuxDesktopManager {
 
   private hasIsoOnDisk(): boolean {
     try {
-      return fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 700 * 1024 * 1024;
+      return fs.existsSync(KALI_ISO_PATH) && isWin8IsoComplete(fs.statSync(KALI_ISO_PATH).size);
     } catch {
       return false;
     }

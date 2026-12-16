@@ -8,7 +8,12 @@ import {
   isSafeKaliRestorePath,
   normalizePosixRootPath,
 } from '../utils/kaliOffloadLogic.ts';
-import { computeContainerRamMb } from '../utils/qemuLaunchLogic.ts';
+import {
+  WIN8_ISO_MIN_VALID_BYTES,
+  buildResumableIsoDownloadScript,
+  computeContainerRamMb,
+  isWin8IsoComplete,
+} from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -168,12 +173,16 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
   try {
     if (fs.existsSync(KALI_ISO_PATH)) {
       const st = fs.statSync(KALI_ISO_PATH);
-      isoPresent = st.isFile() && st.size > 100 * 1024 * 1024;
+      isoPresent = st.isFile() && isWin8IsoComplete(st.size);
       isoSizeBytes = st.size;
-    } else {
+      if (!isoPresent && st.isFile() && st.size > 0) {
+        partSizeBytes = st.size;
+      }
+    }
+    if (!isoPresent) {
       const partPath = `${KALI_ISO_PATH}.part`;
       if (fs.existsSync(partPath)) {
-        partSizeBytes = fs.statSync(partPath).size;
+        partSizeBytes = Math.max(partSizeBytes, fs.statSync(partPath).size);
       }
     }
   } catch {
@@ -181,8 +190,7 @@ export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
   }
 
   try {
-    const pgrep = await execAsync('pgrep -f "windows8\\.iso\\.part" || true');
-    downloading = Boolean(pgrep.stdout.trim());
+    downloading = await isIsoDownloadActive();
   } catch {
     downloading = false;
   }
@@ -382,9 +390,27 @@ export async function ensureWin8DiskReady(): Promise<void> {
 }
 
 export async function isIsoDownloadActive(): Promise<boolean> {
-  return execAsync('pgrep -f "windows8\\.iso\\.part" || true')
+  return execAsync('pgrep -f "download-win8\\.sh|windows8\\.iso\\.part" || true')
     .then((r) => Boolean(r.stdout.trim()))
     .catch(() => false);
+}
+
+function recoverTruncatedIsoIfPresent(tmpPath: string): void {
+  try {
+    if (!fs.existsSync(KALI_ISO_PATH)) return;
+    const st = fs.statSync(KALI_ISO_PATH);
+    if (st.isFile() && isWin8IsoComplete(st.size)) return;
+
+    // Truncated ISO causes Windows Setup Error 0xE0000100; move back to .part so curl -C - finishes it
+    const existingPartSize = fs.existsSync(tmpPath) ? fs.statSync(tmpPath).size : 0;
+    if (st.isFile() && st.size >= 1024 * 1024 && st.size > existingPartSize) {
+      fs.renameSync(KALI_ISO_PATH, tmpPath);
+    } else {
+      fs.rmSync(KALI_ISO_PATH, { force: true });
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadStatus> {
@@ -393,17 +419,25 @@ export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadSta
   cleanTemplateDesktopShell();
 
   const tmpPath = `${KALI_ISO_PATH}.part`;
+  recoverTruncatedIsoIfPresent(tmpPath);
+
   const isDownloading = await isIsoDownloadActive();
 
   if (!isDownloading && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size < 1024 * 1024) {
     fs.rmSync(tmpPath, { force: true });
   }
 
-  const exists = fs.existsSync(KALI_ISO_PATH) && fs.statSync(KALI_ISO_PATH).size > 500 * 1024 * 1024;
+  const exists = fs.existsSync(KALI_ISO_PATH) && isWin8IsoComplete(fs.statSync(KALI_ISO_PATH).size);
   if (!exists && !isDownloading) {
-    exec(
-      `nohup bash -c "curl -fL --retry 5 --retry-delay 2 --connect-timeout 20 -C - -o '${tmpPath}' '${KALI_ISO_URL}' && mv '${tmpPath}' '${KALI_ISO_PATH}'" > /root/Downloads/download.log 2>&1 &`,
-    );
+    const scriptPath = '/root/Downloads/download-win8.sh';
+    const scriptBody = `#!/usr/bin/env bash\nset -u\n${buildResumableIsoDownloadScript(
+      tmpPath,
+      KALI_ISO_PATH,
+      KALI_ISO_URL,
+      WIN8_ISO_MIN_VALID_BYTES,
+    )}\n`;
+    fs.writeFileSync(scriptPath, scriptBody, { mode: 0o755 });
+    exec(`nohup bash '${scriptPath}' > /root/Downloads/download.log 2>&1 &`);
   }
 
   await ensureWin8DiskReady().catch(() => {});
