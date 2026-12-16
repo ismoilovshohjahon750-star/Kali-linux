@@ -549,7 +549,7 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
 
   fs.mkdirSync(path.posix.dirname(KALI_UNATTEND_FLOPPY_PATH), { recursive: true });
   const tmpXml = '/tmp/Autounattend.xml';
-  const tmpWimDir = '/tmp/win8-wim-probe';
+  const tmpWimDir = '/root/VM/.wim-probe';
   let wimInfoText = '';
 
   try {
@@ -567,7 +567,7 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
       await execFileAsync(
         '7z',
         ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
-        { timeout: 60000 },
+        { timeout: 180000 },
       );
       const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
         ? path.posix.join(tmpWimDir, 'install.wim')
@@ -575,8 +575,12 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
           ? path.posix.join(tmpWimDir, 'install.esd')
           : '';
       if (candidate) {
-        const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 20000 });
+        const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 25000 });
         wimInfoText = stdout;
+        if (wimInfoText.trim()) {
+          fs.mkdirSync(path.posix.dirname(KALI_ISO_WIMINFO_PATH), { recursive: true });
+          fs.writeFileSync(KALI_ISO_WIMINFO_PATH, wimInfoText, 'utf8');
+        }
       }
     } catch {
       // Fallback to default x86 Windows 8.1 edition if WIM inspection isn't available

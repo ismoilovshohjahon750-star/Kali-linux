@@ -27,6 +27,7 @@ import {
   isPreinstalledDiskOnDisk,
   readDiskDownloadProgress,
   readMemInfoMb,
+  triggerKaliIsoDownloadBackground,
   triggerPreinstalledDiskDownloadBackground,
 } from './kaliOffload.ts';
 import {
@@ -248,10 +249,13 @@ class RealLinuxDesktopManager {
   private startIsoDownloadWatcher(forceIsoBoot: boolean): void {
     this.clearIsoDownloadWatcher();
     const partPath = `${KALI_ISO_PATH}.part`;
+    let lastLoggedAt = 0;
+    let autoResumeCount = 0;
 
     const updateProgress = async () => {
       if (this.hasIsoOnDisk()) {
         this.clearIsoDownloadWatcher();
+        console.log('[Win8 Deploy] Windows 8.1 ISO tayyor -> avto-o‘rnatish va ish stolini ishga tushirish boshlanmoqda...');
         void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
         return;
       }
@@ -270,7 +274,17 @@ class RealLinuxDesktopManager {
         // Re-check once more in case mv just completed
         if (fs.existsSync(KALI_ISO_PATH) && this.hasIsoOnDisk()) {
           this.clearIsoDownloadWatcher();
+          console.log('[Win8 Deploy] Windows 8.1 ISO tayyor -> avto-o‘rnatish boshlanmoqda...');
           void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
+          return;
+        }
+        // Automatically resume background download up to 5 times on transient archive.org disconnects
+        if (autoResumeCount < 5) {
+          autoResumeCount += 1;
+          console.warn(
+            `[Win8 Deploy] ISO yuklash jarayoni qayta davom ettirilmoqda (${autoResumeCount}/5)...`,
+          );
+          await triggerKaliIsoDownloadBackground().catch(() => {});
           return;
         }
         this.clearIsoDownloadWatcher();
@@ -283,12 +297,19 @@ class RealLinuxDesktopManager {
         return;
       }
 
+      const stageText = formatIsoDownloadStageText(partBytes);
+      const now = Date.now();
+      if (now - lastLoggedAt >= 30000) {
+        lastLoggedAt = now;
+        console.log(`[Win8 Deploy] ${stageText}`);
+      }
+
       this.status = {
         ...this.status,
         phase: 'installing',
         running: false,
         isoReady: false,
-        stageText: formatIsoDownloadStageText(partBytes),
+        stageText,
         error: null,
       };
       this.emitStatus();
@@ -520,6 +541,9 @@ class RealLinuxDesktopManager {
     }
     if (this.startingPromise) {
       return this.startingPromise;
+    }
+    if (this.isoDownloadWatcher && !opts?.forceIsoBoot) {
+      return this.getStatus();
     }
 
     this.startingPromise = (async () => {
@@ -873,8 +897,11 @@ class RealLinuxDesktopManager {
 
         this.startWindowFitWatchdog();
         await this.captureScreenshotFrame(true).catch(() => {});
-        if (!usePreinstalledDisk && bootFlag === 'once=d') {
-          for (const delay of [2000, 4200]) {
+        const shouldPressCdBootKey =
+          !usePreinstalledDisk &&
+          (bootFlag === 'once=d' || !isPreinstalledDiskReady(diskSizeBytes));
+        if (shouldPressCdBootKey) {
+          for (const delay of [2200, 4400]) {
             setTimeout(() => {
               if (this.status.running) {
                 void this.focusQemuWindow()

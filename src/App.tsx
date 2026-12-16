@@ -166,7 +166,11 @@ export default function App() {
         if (!active || !data) return;
         if (data.status) {
           setLinuxStatus(data.status);
-          if (!data.status.running && !autoStartedRef.current) {
+          if (
+            !data.status.running &&
+            data.status.phase === 'idle' &&
+            !autoStartedRef.current
+          ) {
             autoStartedRef.current = true;
             void handleStartKaliIso(false);
           }
