@@ -195,7 +195,7 @@ export function buildResumableDiskDownloadScript(
     `URL='${u}'`,
     `TOTAL_FILE='${totalFile}'`,
     `MIN_BYTES=${Math.floor(minValidBytes)}`,
-    'EXPECTED=$(curl --proto =http,https --proto-redir =http,https -fsSLI --connect-timeout 15 "$URL" 2>/dev/null | awk \'tolower($1)=="content-length:" {val=$2} END {gsub(/\\r/,"",val); print val+0}\')',
+    'EXPECTED=$(curl --proto =http,https --proto-redir =http,https -fsSLI -L --connect-timeout 15 "$URL" 2>/dev/null | awk \'tolower($1)=="content-length:" {val=$2} END {gsub(/\\r/,"",val); print val+0}\')',
     'if [ "${EXPECTED:-0}" -gt 0 ]; then echo "$EXPECTED" > "$TOTAL_FILE"; fi',
     'for attempt in $(seq 1 80); do',
     '  curl --proto =http,https --proto-redir =http,https -fL -C - --retry 5 --retry-delay 2 --connect-timeout 30 --speed-time 60 --speed-limit 2048 -o "$PART" "$URL" || true',
@@ -486,15 +486,10 @@ export function formatIsoDownloadStageText(
 
 export function formatDiskDownloadStageText(partBytes: number, totalBytes = 0): string {
   const safePart = Math.max(0, Math.floor(partBytes || 0));
-  const safeTotal = Math.max(0, Math.floor(totalBytes || 0));
+  const safeTotal = Math.max(safePart + 1, Math.floor(totalBytes || WIN8_ISO_EXPECTED_BYTES));
+  const pct = Math.min(99, Math.max(1, Math.round((safePart / safeTotal) * 100)));
   if (safePart <= 0) {
-    return safeTotal > 0
-      ? `Tayyor Windows 8.1 diski (.qcow2) yuklab olinmoqda (${formatBytesCompact(safeTotal)})...`
-      : 'Tayyor Windows 8.1 diski (.qcow2) yuklab olinmoqda...';
+    return 'Tayyor Windows 8.1 diski yuklab olinmoqda (0%)...';
   }
-  if (safeTotal > 0) {
-    const pct = Math.min(99, Math.max(1, Math.round((safePart / safeTotal) * 100)));
-    return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
-  }
-  return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)}...`;
+  return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
 }
