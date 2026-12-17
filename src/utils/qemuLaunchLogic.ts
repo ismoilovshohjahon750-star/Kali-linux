@@ -493,3 +493,16 @@ export function formatDiskDownloadStageText(partBytes: number, totalBytes = 0): 
   }
   return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
 }
+
+/**
+ * Extracts an integer 0..100 progress percentage from a localized stage string like "... (42%)".
+ */
+export function extractStagePercent(stageText?: string | null): number | null {
+  if (!stageText) return null;
+  const match = stageText.match(/\((\d{1,3})%\)/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+

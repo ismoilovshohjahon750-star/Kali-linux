@@ -330,11 +330,31 @@ async function startServer() {
     });
   });
 
+  const waitForStartupOrCurrent = async (
+    promise: Promise<ReturnType<typeof realLinuxDesktop.getStatus>>,
+    waitMs = 2500,
+  ) => {
+    let settled = false;
+    const result = await Promise.race([
+      promise.then((status) => {
+        settled = true;
+        return status;
+      }),
+      new Promise<ReturnType<typeof realLinuxDesktop.getStatus>>((resolve) =>
+        setTimeout(() => resolve(realLinuxDesktop.getStatus()), waitMs),
+      ),
+    ]);
+    return { status: result, pending: !settled };
+  };
+
   app.post('/api/linux/start', async (req, res) => {
     try {
       const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
-      const status = await realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot });
-      res.json({ status });
+      const resetDisk = Boolean(req.body?.resetDisk);
+      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk });
+      void startPromise.catch(() => {});
+      const { status, pending } = await waitForStartupOrCurrent(startPromise);
+      res.status(pending ? 202 : 200).json({ status, pending });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
@@ -346,9 +366,16 @@ async function startServer() {
   });
 
   app.post('/api/linux/restart', async (req, res) => {
-    const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
-    const status = await realLinuxDesktop.restart(forceIsoBoot);
-    res.json({ status });
+    try {
+      const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
+      const resetDisk = Boolean(req.body?.resetDisk);
+      const restartPromise = realLinuxDesktop.restart(forceIsoBoot, resetDisk);
+      void restartPromise.catch(() => {});
+      const { status, pending } = await waitForStartupOrCurrent(restartPromise);
+      res.status(pending ? 202 : 200).json({ status, pending });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
   });
 
   app.get('/api/linux/offload/status', async (_req, res) => {
@@ -400,9 +427,12 @@ async function startServer() {
   app.post('/api/linux/vm/start-kali', async (req, res) => {
     try {
       const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
-      await realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot });
+      const resetDisk = Boolean(req.body?.resetDisk);
+      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk });
+      void startPromise.catch(() => {});
+      const { pending } = await waitForStartupOrCurrent(startPromise);
       const status = await getKaliOffloadStatus();
-      res.json({ ok: true, status });
+      res.status(pending ? 202 : 200).json({ ok: true, pending, status });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
@@ -1068,7 +1098,7 @@ async function startServer() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kali Linux ISO server running on http://0.0.0.0:${PORT}`);
+    console.log(`Windows 8.1 VM server running on http://0.0.0.0:${PORT}`);
     realWin10Bridge.setExecutionTarget('linux');
     cleanTemplateDesktopShell();
 
@@ -1105,6 +1135,24 @@ async function startServer() {
       });
     }
   });
+
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Received ${signal}, stopping QEMU VM cleanly...`);
+    try {
+      realLinuxDesktop.shutdown();
+    } catch {
+      // ignore
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2500).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 void startServer();

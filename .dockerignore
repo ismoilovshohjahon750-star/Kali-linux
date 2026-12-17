@@ -3,5 +3,6 @@ dist
 .git
 .playwright-cli
 .aistudio
+public/assets/aistudio
 *.log
 .env

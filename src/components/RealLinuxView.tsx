@@ -16,6 +16,7 @@ import {
   resolveKeyboardLockedPortrait,
   shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
+import { extractStagePercent } from '../utils/qemuLaunchLogic.ts';
 import {
   focusMobileKeyboardInput,
   RemoteScreenKeyboardBridge,
@@ -50,6 +51,7 @@ const SPECIAL_KEY_MAP: Record<string, string> = {
   Backspace: 'BackSpace',
   Tab: 'Tab',
   Delete: 'Delete',
+  Insert: 'Insert',
   Home: 'Home',
   End: 'End',
   PageUp: 'Prior',
@@ -58,6 +60,18 @@ const SPECIAL_KEY_MAP: Record<string, string> = {
   ArrowDown: 'Down',
   ArrowLeft: 'Left',
   ArrowRight: 'Right',
+  F1: 'F1',
+  F2: 'F2',
+  F3: 'F3',
+  F4: 'F4',
+  F5: 'F5',
+  F6: 'F6',
+  F7: 'F7',
+  F8: 'F8',
+  F9: 'F9',
+  F10: 'F10',
+  F11: 'F11',
+  F12: 'F12',
   ' ': 'space',
 };
 
@@ -173,8 +187,11 @@ export function RealLinuxView({
     onSpeakerToggleRef.current?.(false);
   }, []);
 
-  // Auto-subscribe Zorin OS speaker stream and unlock AudioContext on first user gesture
+  const audioSupported = Boolean(status.audioReady);
+
+  // Only subscribe to speaker audio and unlock AudioContext when backend audio is active
   useEffect(() => {
+    if (!audioSupported) return;
     onSpeakerToggleRef.current?.(true);
 
     const unlockOnGesture = () => {
@@ -192,7 +209,7 @@ export function RealLinuxView({
       window.removeEventListener('click', unlockOnGesture);
       window.removeEventListener('keydown', unlockOnGesture);
     };
-  }, [ensureSpeakerAudioContext]);
+  }, [audioSupported, ensureSpeakerAudioContext]);
 
   useEffect(() => {
     const reg = registerAudioHandlerRef.current;
@@ -381,9 +398,15 @@ export function RealLinuxView({
       return;
     }
 
-    if (e.altKey && e.key === 'F4') {
+    if (e.altKey && (e.key === 'F4' || e.key === 'Tab')) {
       e.preventDefault();
-      onPressKey('alt+F4');
+      onPressKey(`alt+${e.key}`);
+      return;
+    }
+
+    if (e.shiftKey && /^F\d{1,2}$/.test(e.key)) {
+      e.preventDefault();
+      onPressKey(`shift+${e.key}`);
       return;
     }
 
@@ -399,6 +422,8 @@ export function RealLinuxView({
       onTypeText(e.key, false);
     }
   };
+
+  const progressPct = extractStagePercent(status.stageText);
 
   return (
     <div
@@ -464,7 +489,7 @@ export function RealLinuxView({
             className="shrink-0 select-none cursor-default"
           />
 
-          {audioNotice && (
+          {audioSupported && audioNotice && (
             <div
               role="status"
               aria-live="polite"
@@ -474,7 +499,7 @@ export function RealLinuxView({
             </div>
           )}
 
-          <div className="absolute bottom-3 left-3 z-20 flex items-center gap-2">
+          <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 flex items-center gap-2">
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
@@ -486,47 +511,49 @@ export function RealLinuxView({
             </button>
           </div>
 
-          <div className="absolute bottom-3 right-14 z-20 flex items-center gap-2">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void handleToggleMic()}
-              aria-pressed={micEnabled}
-              aria-label={micEnabled ? 'Mikrofonni o‘chirish' : 'Mikrofonni ulash'}
-              title={micEnabled ? 'Mikrofon yoqilgan' : 'Mikrofonni ulash'}
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
-                micEnabled
-                  ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100'
-                  : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
-              }`}
-            >
-              {micEnabled ? (
-                <Mic className="w-4 h-4" strokeWidth={1.75} />
-              ) : (
-                <MicOff className="w-4 h-4" strokeWidth={1.75} />
-              )}
-            </button>
+          {audioSupported && (
+            <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-14 z-20 flex items-center gap-2">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void handleToggleMic()}
+                aria-pressed={micEnabled}
+                aria-label={micEnabled ? 'Mikrofonni o‘chirish' : 'Mikrofonni ulash'}
+                title={micEnabled ? 'Mikrofon yoqilgan' : 'Mikrofonni ulash'}
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+                  micEnabled
+                    ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100'
+                    : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
+                }`}
+              >
+                {micEnabled ? (
+                  <Mic className="w-4 h-4" strokeWidth={1.75} />
+                ) : (
+                  <MicOff className="w-4 h-4" strokeWidth={1.75} />
+                )}
+              </button>
 
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleToggleSpeaker}
-              aria-pressed={speakerEnabled}
-              aria-label={speakerEnabled ? 'Ovozni o‘chirish' : 'Ovozni yoqish'}
-              title={speakerEnabled ? 'Ovoz yoqilgan' : 'Ovozni eshitish'}
-              className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
-                speakerEnabled
-                  ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100'
-                  : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
-              }`}
-            >
-              {speakerEnabled ? (
-                <Volume2 className="w-4 h-4" strokeWidth={1.75} />
-              ) : (
-                <VolumeX className="w-4 h-4" strokeWidth={1.75} />
-              )}
-            </button>
-          </div>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleToggleSpeaker}
+                aria-pressed={speakerEnabled}
+                aria-label={speakerEnabled ? 'Ovozni o‘chirish' : 'Ovozni yoqish'}
+                title={speakerEnabled ? 'Ovoz yoqilgan' : 'Ovozni eshitish'}
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+                  speakerEnabled
+                    ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100'
+                    : 'bg-[#0F172A]/85 border-white/25 text-white/85 hover:text-white hover:bg-white/20'
+                }`}
+              >
+                {speakerEnabled ? (
+                  <Volume2 className="w-4 h-4" strokeWidth={1.75} />
+                ) : (
+                  <VolumeX className="w-4 h-4" strokeWidth={1.75} />
+                )}
+              </button>
+            </div>
+          )}
 
           <RemoteScreenKeyboardBridge
             inputRef={mobileInputRef}
@@ -545,7 +572,7 @@ export function RealLinuxView({
         <div className="w-full max-w-md px-6 py-10 flex flex-col items-center text-center gap-6">
           <div className="space-y-2">
             <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-white text-balance">
-              Windows 8
+              Windows 8.1
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
               {status.preinstalledDiskMode ? (
@@ -574,11 +601,19 @@ export function RealLinuxView({
                     : 'O‘rnatish jarayoni boshlandi...'}
                 </span>
               </div>
+              {progressPct !== null && (
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-sky-400 transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
               <p className="text-xs text-slate-400">
                 {status.stageText ||
                   (status.preinstalledDiskMode
                     ? 'Tayyor Windows 8.1 diski ishga tushirishga tayyorlanmoqda...'
-                    : 'Haqiqiy Windows 8 ISO muhiti tayyorlanmoqda...')}
+                    : 'Haqiqiy Windows 8.1 ISO muhiti tayyorlanmoqda...')}
               </p>
             </div>
           ) : status.error ? (

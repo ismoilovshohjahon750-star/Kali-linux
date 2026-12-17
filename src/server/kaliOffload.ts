@@ -66,6 +66,7 @@ export const KALI_ISO_PATH = '/root/Downloads/windows8.iso';
 export const KALI_ISO_WIMINFO_PATH = '/root/Downloads/windows8.wiminfo.txt';
 export const WIN8_DISK_URL_CONFIG_PATH = '/root/VM/disk-url.txt';
 export const WIN8_DISK_DOWNLOADED_URL_PATH = '/root/VM/win8-disk.qcow2.url';
+export const WIN8_PREINSTALLED_MARKER_PATH = '/root/VM/preinstalled.ready';
 export const WIN8_DISK_TOTAL_BYTES_PATH = '/root/VM/win8-disk.qcow2.total';
 export const WIN8_DISK_DOWNLOAD_SCRIPT_PATH = '/root/VM/download-win8-disk.sh';
 export const KALI_UNATTEND_FLOPPY_PATH = '/root/VM/autounattend.img';
@@ -211,8 +212,17 @@ export function isPreinstalledDiskOnDisk(): boolean {
     const st = fs.statSync(KALI_DISK_PATH);
     if (!st.isFile() || !isPreinstalledDiskReady(st.size)) return false;
 
+    const hasBuildMarker = fs.existsSync(WIN8_PREINSTALLED_MARKER_PATH);
+    const hasDownloadedUrlMarker = fs.existsSync(WIN8_DISK_DOWNLOADED_URL_PATH);
+
+    // An ISO installation in progress writes > 64 MiB to win8-disk.qcow2 before finishing;
+    // never mistake a partial/live ISO install disk for a finished preinstalled image.
+    if (!hasBuildMarker && !hasDownloadedUrlMarker) {
+      return false;
+    }
+
     const configured = getConfiguredDiskUrl();
-    if (configured.url && fs.existsSync(WIN8_DISK_DOWNLOADED_URL_PATH)) {
+    if (configured.url && hasDownloadedUrlMarker) {
       const downloadedUrl = fs.readFileSync(WIN8_DISK_DOWNLOADED_URL_PATH, 'utf8').trim();
       if (downloadedUrl && downloadedUrl !== configured.url) {
         return false;
@@ -373,7 +383,7 @@ export function readKaliFileForOffload(inputPath: string): {
     throw new Error('Bu faylni bulutga o‘tkazishga ruxsat yo‘q.');
   }
   if (!fs.existsSync(normalized)) {
-    throw new Error('Fayl Kali Linux tizimida topilmadi.');
+    throw new Error('Fayl tizimda topilmadi.');
   }
   const stat = fs.statSync(normalized);
   if (!stat.isFile()) {
@@ -539,6 +549,17 @@ export async function ensureWin8DiskReady(): Promise<void> {
   }
 }
 
+export async function resetWin8DiskForReinstall(): Promise<void> {
+  fs.mkdirSync(path.posix.dirname(KALI_DISK_PATH), { recursive: true });
+  fs.rmSync(KALI_DISK_PATH, { force: true });
+  fs.rmSync(WIN8_PREINSTALLED_MARKER_PATH, { force: true });
+  fs.rmSync(WIN8_DISK_DOWNLOADED_URL_PATH, { force: true });
+  fs.rmSync(KALI_UNATTEND_FLOPPY_PATH, { force: true });
+  await execFileAsync('qemu-img', ['create', '-f', 'qcow2', KALI_DISK_PATH, '14G'], {
+    timeout: 30000,
+  });
+}
+
 export async function ensureAutounattendFloppyReady(isoPath: string): Promise<string | null> {
   try {
     await execFileAsync('which', ['mkfs.vfat']);
@@ -561,35 +582,56 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
   }
 
   if (!wimInfoText.trim()) {
+    let freeBytes = Number.POSITIVE_INFINITY;
     try {
-      fs.rmSync(tmpWimDir, { recursive: true, force: true });
-      fs.mkdirSync(tmpWimDir, { recursive: true });
-      await execFileAsync(
-        '7z',
-        ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
-        { timeout: 180000 },
-      );
-      const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
-        ? path.posix.join(tmpWimDir, 'install.wim')
-        : fs.existsSync(path.posix.join(tmpWimDir, 'install.esd'))
-          ? path.posix.join(tmpWimDir, 'install.esd')
-          : '';
-      if (candidate) {
-        const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 25000 });
-        wimInfoText = stdout;
-        if (wimInfoText.trim()) {
-          fs.mkdirSync(path.posix.dirname(KALI_ISO_WIMINFO_PATH), { recursive: true });
-          fs.writeFileSync(KALI_ISO_WIMINFO_PATH, wimInfoText, 'utf8');
-        }
-      }
+      const statfs = fs.statfsSync(path.posix.dirname(KALI_UNATTEND_FLOPPY_PATH));
+      freeBytes = statfs.bavail * statfs.bsize;
     } catch {
-      // Fallback to default x86 Windows 8.1 edition if WIM inspection isn't available
-    } finally {
-      fs.rmSync(tmpWimDir, { recursive: true, force: true });
+      freeBytes = Number.POSITIVE_INFINITY;
+    }
+
+    // Only extract ~2.7 GB sources/install.wim if >= 3.5 GiB free space is available
+    if (freeBytes >= 3.5 * 1024 * 1024 * 1024) {
+      try {
+        fs.rmSync(tmpWimDir, { recursive: true, force: true });
+        fs.mkdirSync(tmpWimDir, { recursive: true });
+        await execFileAsync(
+          '7z',
+          ['e', '-y', `-o${tmpWimDir}`, isoPath, 'sources/install.wim', 'sources/install.esd'],
+          { timeout: 180000 },
+        );
+        const candidate = fs.existsSync(path.posix.join(tmpWimDir, 'install.wim'))
+          ? path.posix.join(tmpWimDir, 'install.wim')
+          : fs.existsSync(path.posix.join(tmpWimDir, 'install.esd'))
+            ? path.posix.join(tmpWimDir, 'install.esd')
+            : '';
+        if (candidate) {
+          const { stdout } = await execFileAsync('wiminfo', [candidate], { timeout: 25000 });
+          wimInfoText = stdout;
+          if (wimInfoText.trim()) {
+            fs.mkdirSync(path.posix.dirname(KALI_ISO_WIMINFO_PATH), { recursive: true });
+            fs.writeFileSync(KALI_ISO_WIMINFO_PATH, wimInfoText, 'utf8');
+          }
+        }
+      } catch {
+        // Fallback to default Windows 8.1 edition if WIM inspection isn't available
+      } finally {
+        fs.rmSync(tmpWimDir, { recursive: true, force: true });
+      }
     }
   }
 
-  const edition = detectWin8WimEdition(wimInfoText);
+  let edition = detectWin8WimEdition(wimInfoText);
+  if (!wimInfoText.trim()) {
+    try {
+      const isoSize = fs.statSync(isoPath).size;
+      if (isoSize >= 4_000_000_000) {
+        edition = { ...edition, arch: 'amd64' };
+      }
+    } catch {
+      // keep default x86
+    }
+  }
   const xml = buildWin8AutounattendXml({
     arch: edition.arch,
     imageIndex: edition.index,
@@ -622,7 +664,23 @@ export async function ensureAutounattendFloppyReady(isoPath: string): Promise<st
   }
 }
 
+let activeIsoDownloadPid: number | null = null;
+
+function isPidAlive(pid: number | null): boolean {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function isIsoDownloadActive(): Promise<boolean> {
+  if (isPidAlive(activeIsoDownloadPid)) {
+    return true;
+  }
+  activeIsoDownloadPid = null;
   return execAsync('pgrep -f "download-win8\\.sh|windows8\\.iso\\.part" || true')
     .then((r) => Boolean(r.stdout.trim()))
     .catch(() => false);
@@ -683,7 +741,17 @@ export async function triggerKaliIsoDownloadBackground(): Promise<KaliOffloadSta
       WIN8_ISO_MIN_VALID_BYTES,
     )}\n`;
     fs.writeFileSync(scriptPath, scriptBody, { mode: 0o755 });
-    exec(`nohup bash '${scriptPath}' > /root/Downloads/download.log 2>&1 &`);
+    const logFd = fs.openSync('/root/Downloads/download.log', 'a');
+    try {
+      const child = spawn('bash', [scriptPath], {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+      });
+      activeIsoDownloadPid = child.pid ?? null;
+      child.unref();
+    } finally {
+      fs.closeSync(logFd);
+    }
   }
 
   await ensureWin8DiskReady().catch(() => {});

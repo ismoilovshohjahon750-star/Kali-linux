@@ -10,6 +10,7 @@ import {
   Link2,
   Play,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
   X,
@@ -87,6 +88,7 @@ export function KaliCloudOffloadModal({
   const [linkingGoogle, setLinkingGoogle] = useState(false);
   const [diskUrlInput, setDiskUrlInput] = useState('');
   const [savingDiskUrl, setSavingDiskUrl] = useState(false);
+  const [confirmResetDisk, setConfirmResetDisk] = useState(false);
   const diskUrlDirtyRef = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -126,6 +128,7 @@ export function KaliCloudOffloadModal({
   useEffect(() => {
     if (!open) return;
     diskUrlDirtyRef.current = false;
+    setConfirmResetDisk(false);
     setFeedback(null);
     void refreshAll();
   }, [open, refreshAll]);
@@ -296,25 +299,37 @@ export function KaliCloudOffloadModal({
     }
   };
 
-  const handleStartKaliVm = async () => {
+  const handleStartKaliVm = async (opts?: { forceIsoBoot?: boolean; resetDisk?: boolean }) => {
     if (optimizing) return;
     setOptimizing(true);
+    setConfirmResetDisk(false);
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const res = await authFetch('/api/linux/vm/start-kali', { method: 'POST' });
+      const res = await authFetch('/api/linux/vm/start-kali', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          forceIsoBoot: Boolean(opts?.forceIsoBoot),
+          resetDisk: Boolean(opts?.resetDisk),
+        }),
+      });
       const data = (await res.json().catch(() => ({}))) as {
         status?: KaliOffloadStatusPayload;
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || 'Windows 8 VM ni ishga tushirib bo‘lmadi.');
+        throw new Error(data.error || 'Windows 8.1 VM ni ishga tushirib bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
-      setFeedback('Windows 8.1 virtual mashinasi ishga tushirildi.');
+      setFeedback(
+        opts?.resetDisk
+          ? 'Virtual disk tozalandi va Windows 8.1 qayta o‘rnatish boshlandi.'
+          : 'Windows 8.1 virtual mashinasi ishga tushirildi.',
+      );
       onVmStarted?.();
     } catch (err) {
-      setErrorMsg((err as Error)?.message || 'Windows 8 VM ishga tushirishda xatolik.');
+      setErrorMsg((err as Error)?.message || 'Windows 8.1 VM ishga tushirishda xatolik.');
     } finally {
       setOptimizing(false);
     }
@@ -332,10 +347,14 @@ export function KaliCloudOffloadModal({
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || 'Windows 8 ISO faylini yuklab bo‘lmadi.');
+        throw new Error(data.error || 'Windows 8.1 ISO faylini yuklab bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
-      setFeedback('Windows 8.1 ISO (/root/Downloads) ga yuklandi.');
+      setFeedback(
+        data.status?.kaliVm.isoPresent
+          ? 'Windows 8.1 ISO tayyor.'
+          : 'Windows 8.1 ISO fonda yuklab olish boshlandi.',
+      );
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'ISO yuklashda xatolik.');
     } finally {
@@ -432,10 +451,10 @@ export function KaliCloudOffloadModal({
             </div>
             <div className="min-w-0">
               <h2 id="cloud-offload-title" className="text-sm font-semibold text-white truncate">
-                Kali Bulut Xotirasi va Yengillashtirish
+                Windows 8.1 — Bulut Xotira va VM Boshqaruvi
               </h2>
               <p className="text-[11px] text-white/60 truncate">
-                Fayllarni Firestore bazasiga ko‘chirish va keshni tozalash
+                Virtual disk, ISO holati, Firestore buluti va keshni tozalash
               </p>
             </div>
           </div>
@@ -517,9 +536,13 @@ export function KaliCloudOffloadModal({
                             : 'Kutilmoqda'
                       : status?.kaliVm.isoPresent
                         ? `Tayyor (${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
-                        : status?.kaliVm.partSizeBytes
-                          ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
-                          : 'Yuklanmoqda...'}
+                        : status?.kaliVm.downloading
+                          ? status.kaliVm.partSizeBytes
+                            ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
+                            : 'Yuklanmoqda...'
+                          : status?.kaliVm.partSizeBytes
+                            ? `To‘xtagan (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
+                            : 'Yuklanmagan'}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -644,17 +667,50 @@ export function KaliCloudOffloadModal({
                   {status.kaliVm.isoPath} · {formatBytesCompact(status.kaliVm.isoSizeBytes)} (14 GB virtual disk)
                 </div>
               </div>
-              {!status.kaliVm.running && (
-                <button
-                  type="button"
-                  onClick={() => void handleStartKaliVm()}
-                  disabled={optimizing}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>Ishga tushirish</span>
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {confirmResetDisk ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleStartKaliVm({ forceIsoBoot: true, resetDisk: true })}
+                      disabled={optimizing}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] font-medium text-rose-100 cursor-pointer disabled:opacity-50"
+                    >
+                      Tasdiqlash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetDisk(false)}
+                      disabled={optimizing}
+                      className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[11px] font-medium text-white/80 cursor-pointer"
+                    >
+                      Bekor
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetDisk(true)}
+                    disabled={optimizing}
+                    title="Shikastlangan diskni tozalab Windows 8.1 ni ISO dan yangidan o‘rnatish"
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[11px] font-medium text-amber-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+                    <span>Qayta o‘rnatish</span>
+                  </button>
+                )}
+                {!status.kaliVm.running && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartKaliVm()}
+                    disabled={optimizing}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>Ishga tushirish</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

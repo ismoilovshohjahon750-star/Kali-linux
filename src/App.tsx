@@ -44,6 +44,7 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
   const linuxAudioHandlerRef = useRef<((packet: LinuxAudioPacket) => void) | null>(null);
+  const startingVmRef = useRef(false);
 
   const resetClientSession = useCallback(() => {
     setSiteAuthToken(null);
@@ -78,48 +79,78 @@ export default function App() {
     return () => setOnUnauthorized(null);
   }, [resetClientSession]);
 
-  // Restore Firebase Google session if already signed in and allowlisted
+  // Restore existing site session (email+password or Google) before falling back to Firebase auth state
   useEffect(() => {
     let active = true;
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      if (!active) return;
-      if (!fbUser) {
-        setAuthReady(true);
-        return;
-      }
-      if (!fbUser.email || !fbUser.emailVerified || !isAllowedOperatorEmail(fbUser.email)) {
-        void signOutFirebase();
-        setAuthReady(true);
-        return;
-      }
-      if (getSiteAuthToken()) {
-        setAuthReady(true);
-        return;
-      }
-      void fbUser
-        .getIdToken()
-        .then((idToken) =>
-          fetch('/api/auth/google', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idToken }),
-          }),
-        )
+    let unsubscribeFb: (() => void) | null = null;
+
+    const attachFirebaseListener = () => {
+      unsubscribeFb = onAuthStateChanged(auth, (fbUser) => {
+        if (!active) return;
+        if (!fbUser) {
+          setAuthReady(true);
+          return;
+        }
+        if (!fbUser.email || !fbUser.emailVerified || !isAllowedOperatorEmail(fbUser.email)) {
+          void signOutFirebase();
+          setAuthReady(true);
+          return;
+        }
+        if (getSiteAuthToken()) {
+          setAuthReady(true);
+          return;
+        }
+        void fbUser
+          .getIdToken()
+          .then((idToken) =>
+            fetch('/api/auth/google', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ idToken }),
+            }),
+          )
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data: AuthSuccessPayload | null) => {
+            if (active && data?.token && data?.user) {
+              applyAuthenticatedPayload(data);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (active) setAuthReady(true);
+          });
+      });
+    };
+
+    const existingToken = getSiteAuthToken();
+    if (existingToken) {
+      void fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${existingToken}` },
+        cache: 'no-store',
+      })
         .then((res) => (res.ok ? res.json() : null))
-        .then((data: AuthSuccessPayload | null) => {
-          if (active && data?.token && data?.user) {
-            applyAuthenticatedPayload(data);
+        .then((data: { authenticated?: boolean; user?: AuthenticatedOperator } | null) => {
+          if (!active) return;
+          if (data?.authenticated && data.user) {
+            setOperator(data.user);
+            setAuthReady(true);
+            return;
           }
+          setSiteAuthToken(null);
+          attachFirebaseListener();
         })
-        .catch(() => {})
-        .finally(() => {
-          if (active) setAuthReady(true);
+        .catch(() => {
+          if (!active) return;
+          setSiteAuthToken(null);
+          attachFirebaseListener();
         });
-    });
+    } else {
+      attachFirebaseListener();
+    }
 
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribeFb?.();
     };
   }, [applyAuthenticatedPayload]);
 
@@ -146,6 +177,47 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  const handleStartKaliIso = useCallback(async (forceIsoBoot = false) => {
+    if (startingVmRef.current) return;
+    startingVmRef.current = true;
+    setStartingVm(true);
+    setLinuxStatus((prev) => ({
+      ...prev,
+      phase: 'installing',
+      stageText: 'Virtual mashina va Windows 8.1 ISO tayyorlanmoqda...',
+      error: null,
+    }));
+    try {
+      const res = await authFetch('/api/linux/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceIsoBoot }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        status?: LinuxDesktopStatus;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || 'Windows 8.1 virtual mashinasini ishga tushirib bo‘lmadi.');
+      }
+      if (data?.status) {
+        setLinuxStatus(data.status);
+      }
+      syncLinuxFrame();
+    } catch (err) {
+      setLinuxStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        running: false,
+        stageText: null,
+        error: (err as Error)?.message || 'Windows 8.1 ishga tushishda xatolik.',
+      }));
+    } finally {
+      startingVmRef.current = false;
+      setStartingVm(false);
+    }
+  }, [syncLinuxFrame]);
 
   const autoStartedRef = useRef(false);
 
@@ -201,7 +273,6 @@ export default function App() {
           if (!active) return;
           lastWsFrameAtRef.current = Date.now();
           socket.send(JSON.stringify({ type: 'user:linux_stream_subscribe', enabled: true }));
-          socket.send(JSON.stringify({ type: 'user:linux_audio_subscribe', enabled: true }));
         };
 
         socket.onmessage = (event) => {
@@ -266,46 +337,7 @@ export default function App() {
       }
       wsRef.current?.close();
     };
-  }, [operator, syncLinuxFrame]);
-
-  const handleStartKaliIso = useCallback(async (forceIsoBoot = false) => {
-    if (startingVm) return;
-    setStartingVm(true);
-    setLinuxStatus((prev) => ({
-      ...prev,
-      phase: 'installing',
-      stageText: 'Virtual mashina va Windows 8 ISO tayyorlanmoqda...',
-      error: null,
-    }));
-    try {
-      const res = await authFetch('/api/linux/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forceIsoBoot }),
-      });
-      const data = (await res.json().catch(() => null)) as {
-        status?: LinuxDesktopStatus;
-        error?: string;
-      } | null;
-      if (!res.ok) {
-        throw new Error(data?.error || 'Windows 8 virtual mashinasini ishga tushirib bo‘lmadi.');
-      }
-      if (data?.status) {
-        setLinuxStatus(data.status);
-      }
-      syncLinuxFrame();
-    } catch (err) {
-      setLinuxStatus((prev) => ({
-        ...prev,
-        phase: 'error',
-        running: false,
-        stageText: null,
-        error: (err as Error)?.message || 'Windows 8 ishga tushishda xatolik.',
-      }));
-    } finally {
-      setStartingVm(false);
-    }
-  }, [startingVm, syncLinuxFrame]);
+  }, [operator, syncLinuxFrame, handleStartKaliIso]);
 
   const handleStopKaliIso = useCallback(async () => {
     try {
@@ -320,14 +352,15 @@ export default function App() {
   }, []);
 
   const handleRestartKaliIso = useCallback(async () => {
-    if (startingVm) return;
+    if (startingVmRef.current) return;
+    startingVmRef.current = true;
     setStartingVm(true);
     setLinuxFrame(null);
     setLinuxStatus((prev) => ({
       ...prev,
       running: false,
       phase: 'installing',
-      stageText: 'Windows 8 virtual mashinasi qayta ishga tushirilmoqda...',
+      stageText: 'Windows 8.1 virtual mashinasi qayta ishga tushirilmoqda...',
       error: null,
     }));
     try {
@@ -356,9 +389,10 @@ export default function App() {
         error: (err as Error)?.message || 'Qayta ishga tushirishda xatolik.',
       }));
     } finally {
+      startingVmRef.current = false;
       setStartingVm(false);
     }
-  }, [startingVm, syncLinuxFrame]);
+  }, [syncLinuxFrame]);
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;

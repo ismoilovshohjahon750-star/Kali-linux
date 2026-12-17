@@ -11,6 +11,7 @@ import {
   computeContainerRamMb,
   computeSafeGuestRamMb,
   extractQemuErrorDetail,
+  extractStagePercent,
   formatDiskDownloadStageText,
   formatIsoDownloadStageText,
   isPreinstalledDiskReady,
@@ -262,3 +263,15 @@ test('formatIsoDownloadStageText and formatDiskDownloadStageText format progress
   assert.match(formatDiskDownloadStageText(1_500_000_000, 3_000_000_000), /50%/);
   assert.match(formatDiskDownloadStageText(512 * 1024 * 1024, 0), /512\.0 MB/);
 });
+
+test('extractStagePercent parses and clamps stage progress percentages cleanly', () => {
+  assert.equal(extractStagePercent(null), null);
+  assert.equal(extractStagePercent(undefined), null);
+  assert.equal(extractStagePercent(''), null);
+  assert.equal(extractStagePercent('Windows 8.1 ishga tushirilmoqda...'), null);
+  assert.equal(extractStagePercent('Windows 8.1 ISO yuklanmoqda: 1.50 GB / 3.11 GB (48%)'), 48);
+  assert.equal(extractStagePercent('Tayyor Windows 8.1 diski yuklab olinmoqda (0%)...'), 0);
+  assert.equal(extractStagePercent('Tugallandi (100%)'), 100);
+  assert.equal(extractStagePercent('Clamped (180%)'), 100);
+});
+

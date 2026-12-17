@@ -204,7 +204,7 @@ export function RemoteScreenKeyboardBridge({
         aria-pressed={keyboardFocused}
         aria-label={keyboardFocused ? 'Klaviaturani yopish' : 'Ekran klaviaturasini ochish'}
         title={keyboardFocused ? 'Klaviaturani yopish' : 'Klaviatura'}
-        className={`absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+        className={`absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-3 z-20 inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
           keyboardFocused
             ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
             : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
