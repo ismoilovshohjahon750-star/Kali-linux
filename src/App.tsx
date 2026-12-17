@@ -23,6 +23,7 @@ import {
   setOnUnauthorized,
   setSiteAuthToken,
 } from './utils/siteAuthClient.ts';
+import { getLinuxOsPreset, type LinuxVmOsId } from './utils/qemuLaunchLogic.ts';
 
 interface LinuxAudioPacket {
   sampleRate: number;
@@ -178,28 +179,33 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const handleStartKaliIso = useCallback(async (forceIsoBoot = false) => {
+  const handleStartKaliIso = useCallback(async (forceIsoBoot = false, osId?: LinuxVmOsId) => {
     if (startingVmRef.current) return;
     startingVmRef.current = true;
     setStartingVm(true);
-    setLinuxStatus((prev) => ({
-      ...prev,
-      phase: 'installing',
-      stageText: 'Virtual mashina va Windows 8.1 ISO tayyorlanmoqda...',
-      error: null,
-    }));
+    setLinuxStatus((prev) => {
+      const preset = getLinuxOsPreset(osId || prev.osId);
+      return {
+        ...prev,
+        osId: preset.id,
+        osName: preset.name,
+        phase: 'installing',
+        stageText: `${preset.name} virtual mashinasi tayyorlanmoqda...`,
+        error: null,
+      };
+    });
     try {
       const res = await authFetch('/api/linux/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ forceIsoBoot }),
+        body: JSON.stringify({ forceIsoBoot, ...(osId ? { osId } : {}) }),
       });
       const data = (await res.json().catch(() => null)) as {
         status?: LinuxDesktopStatus;
         error?: string;
       } | null;
       if (!res.ok) {
-        throw new Error(data?.error || 'Windows 8.1 virtual mashinasini ishga tushirib bo‘lmadi.');
+        throw new Error(data?.error || 'Linux virtual mashinasini ishga tushirib bo‘lmadi.');
       }
       if (data?.status) {
         setLinuxStatus(data.status);
@@ -211,7 +217,7 @@ export default function App() {
         phase: 'error',
         running: false,
         stageText: null,
-        error: (err as Error)?.message || 'Windows 8.1 ishga tushishda xatolik.',
+        error: (err as Error)?.message || 'Virtual mashina ishga tushishda xatolik.',
       }));
     } finally {
       startingVmRef.current = false;
@@ -339,6 +345,33 @@ export default function App() {
     };
   }, [operator, syncLinuxFrame, handleStartKaliIso]);
 
+  // Keep ISO download percentage updating smoothly every 1.5s even if WebSocket frames are delayed
+  const shouldPollDownloadProgress = Boolean(
+    operator && (linuxStatus.phase === 'installing' || linuxStatus.isoDownloading),
+  );
+  useEffect(() => {
+    if (!shouldPollDownloadProgress) return;
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled || !getSiteAuthToken()) return;
+      void authFetch('/api/linux/status', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
+          if (cancelled || !data) return;
+          if (data.status) setLinuxStatus(data.status);
+          if (data.frame) {
+            setLinuxFrame((prev) => pickNewerFrame(prev, data.frame ?? null));
+          }
+        })
+        .catch(() => {});
+    };
+    const interval = setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [shouldPollDownloadProgress]);
+
   const handleStopKaliIso = useCallback(async () => {
     try {
       const res = await authFetch('/api/linux/stop', { method: 'POST' });
@@ -360,7 +393,7 @@ export default function App() {
       ...prev,
       running: false,
       phase: 'installing',
-      stageText: 'Windows 8.1 virtual mashinasi qayta ishga tushirilmoqda...',
+      stageText: `${prev.osName || 'Linux'} virtual mashinasi qayta ishga tushirilmoqda...`,
       error: null,
     }));
     try {
@@ -452,7 +485,7 @@ export default function App() {
                   type="button"
                   onClick={() => void handleRestartKaliIso()}
                   disabled={startingVm}
-                  aria-label="Windows 8 VM ni qayta ishga tushirish"
+                  aria-label="Linux VM ni qayta ishga tushirish"
                   title="Virtual mashinani qayta ishga tushirish"
                   className={LIQUID_PILL_BTN}
                 >
@@ -462,7 +495,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleStopKaliIso()}
-                  aria-label="Windows 8 VM ni to‘xtatish"
+                  aria-label="Linux VM ni to‘xtatish"
                   className={LIQUID_PILL_BTN}
                 >
                   <Square className="w-3 h-3 text-rose-300 relative z-10" strokeWidth={2} />
@@ -473,12 +506,12 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCloudModalOpen(true)}
-              aria-label="Bulut Xotira"
-              title="Fayllarni bulutga o‘tkazish va keshni tozalash"
+              aria-label="Doimiy Xotira"
+              title="Doimiy xotira (Render / Supabase / Neon), 60% RAM va Kali Linux sozlamalari"
               className={LIQUID_PILL_BTN}
             >
               <Cloud className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />
-              <span className="relative z-10 whitespace-nowrap">Bulut Xotira</span>
+              <span className="relative z-10 whitespace-nowrap">Doimiy Xotira</span>
             </button>
             <button
               type="button"

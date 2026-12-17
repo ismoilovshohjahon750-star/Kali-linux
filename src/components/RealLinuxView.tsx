@@ -16,7 +16,12 @@ import {
   resolveKeyboardLockedPortrait,
   shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
-import { extractStagePercent } from '../utils/qemuLaunchLogic.ts';
+import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
+import {
+  extractStagePercent,
+  formatDownloadSpeed,
+  getLinuxOsPreset,
+} from '../utils/qemuLaunchLogic.ts';
 import {
   focusMobileKeyboardInput,
   RemoteScreenKeyboardBridge,
@@ -423,21 +428,37 @@ export function RealLinuxView({
     }
   };
 
-  const progressPct = extractStagePercent(status.stageText);
+  const rawProgressPct =
+    typeof status.isoDownloadPercent === 'number' && Number.isFinite(status.isoDownloadPercent)
+      ? status.isoDownloadPercent
+      : extractStagePercent(status.stageText);
+  const progressPct =
+    rawProgressPct !== null
+      ? Math.max(0, Math.min(100, Math.round(rawProgressPct)))
+      : status.isoDownloading
+        ? 0
+        : null;
+  const activePreset = getLinuxOsPreset(status.osId);
+  const downloadedBytes = Math.max(0, status.isoDownloadedBytes ?? 0);
+  const totalBytes = Math.max(1, status.isoTotalBytes || activePreset.expectedBytes);
+  const speedLabel = formatDownloadSpeed(status.isoDownloadSpeedBps ?? 0);
+  const showDownloadProgress = isInstalling || Boolean(status.isoDownloading);
+  const ramPct = status.ramStoragePercent ?? 60;
+  const allocatedRamLabel = status.allocatedRamMb ? `${status.allocatedRamMb} MB RAM` : `${ramPct}% RAM`;
 
   return (
     <div
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label="Windows 8 ISO Screen"
+      aria-label={`${activePreset.name} Screen`}
       className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
     >
       {!showLauncher && frame?.data ? (
         <>
           <img
             src={`data:${frame.mimeType};base64,${frame.data}`}
-            alt="Windows 8.1 ISO live display"
+            alt={`${activePreset.name} live display`}
             draggable={false}
             decoding="async"
             style={{
@@ -572,48 +593,95 @@ export function RealLinuxView({
         <div className="w-full max-w-md px-6 py-10 flex flex-col items-center text-center gap-6">
           <div className="space-y-2">
             <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-white text-balance">
-              Windows 8.1
+              {activePreset.name}
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
               {status.preinstalledDiskMode ? (
                 <>
-                  win8-disk.qcow2
+                  {activePreset.diskFileName}
                   <span aria-hidden="true"> · </span>
                   <span>Tayyor disk</span>
                 </>
               ) : (
                 <>
-                  windows8.iso
+                  {activePreset.isoFileName}
                   <span aria-hidden="true"> · </span>
-                  <span className="font-mono-tabular">3.11 GB</span>
+                  <span className="font-mono-tabular">{activePreset.sizeLabel}</span>
                 </>
               )}
+              <span aria-hidden="true"> · </span>
+              <span className="text-sky-300/90 font-medium">
+                {ramPct}% xotira → {allocatedRamLabel}
+              </span>
             </p>
           </div>
 
-          {isInstalling ? (
-            <div className="w-full max-w-xs space-y-3" role="status" aria-live="polite">
-              <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
-                <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
-                <span>
-                  {status.preinstalledDiskMode
-                    ? 'Tayyor disk yuklanmoqda...'
-                    : 'O‘rnatish jarayoni boshlandi...'}
-                </span>
-              </div>
+          {showDownloadProgress ? (
+            <div className="w-full max-w-sm space-y-3.5" role="status" aria-live="polite">
               {progressPct !== null && (
-                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div className="rounded-2xl bg-white/[0.04] border border-sky-400/25 px-4 py-3.5 space-y-2.5 text-left">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="inline-flex items-center gap-2 text-xs font-medium text-sky-200">
+                      <Loader2
+                        className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none shrink-0"
+                        strokeWidth={2}
+                      />
+                      <span>
+                        {status.preinstalledDiskMode
+                          ? 'Tayyor disk yuklanmoqda'
+                          : progressPct >= 100
+                            ? 'ISO yuklandi — ishga tushirilmoqda'
+                            : 'ISO fayli yuklanmoqda'}
+                      </span>
+                    </span>
+                    <span className="text-2xl font-bold font-mono-tabular text-sky-300 leading-none">
+                      {progressPct}%
+                    </span>
+                  </div>
+
                   <div
-                    className="h-full rounded-full bg-sky-400 transition-all duration-300"
-                    style={{ width: `${progressPct}%` }}
-                  />
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progressPct}
+                    aria-label="ISO fayli yuklanish foizi"
+                    className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden"
+                  >
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-500"
+                      style={{ width: `${Math.max(progressPct, progressPct > 0 ? 2 : 0)}%` }}
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono-tabular">
+                    <span>
+                      {formatBytesCompact(downloadedBytes)} / {formatBytesCompact(totalBytes)}
+                    </span>
+                    {speedLabel ? (
+                      <span className="text-cyan-300/90 font-medium">{speedLabel}</span>
+                    ) : (
+                      <span>{progressPct < 100 ? 'Ulanmoqda...' : 'Tayyor'}</span>
+                    )}
+                  </div>
                 </div>
               )}
+
+              {progressPct === null && (
+                <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
+                  <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
+                  <span>
+                    {status.preinstalledDiskMode
+                      ? 'Tayyor disk yuklanmoqda...'
+                      : `${activePreset.shortName} ishga tushirilmoqda...`}
+                  </span>
+                </div>
+              )}
+
               <p className="text-xs text-slate-400">
                 {status.stageText ||
                   (status.preinstalledDiskMode
-                    ? 'Tayyor Windows 8.1 diski ishga tushirishga tayyorlanmoqda...'
-                    : 'Haqiqiy Windows 8.1 ISO muhiti tayyorlanmoqda...')}
+                    ? `Tayyor ${activePreset.name} diski ishga tushirishga tayyorlanmoqda...`
+                    : `${activePreset.name} muhiti tayyorlanmoqda...`)}
               </p>
             </div>
           ) : status.error ? (
@@ -631,14 +699,33 @@ export function RealLinuxView({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onStart}
-              className="inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-semibold text-base transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 shadow-[0_8px_30px_rgba(14,165,233,0.28)] whitespace-nowrap"
-            >
-              <Play className="w-4 h-4 fill-current" strokeWidth={2} />
-              <span>Boshlash</span>
-            </button>
+            <div className="w-full max-w-sm flex flex-col items-center gap-4">
+              {!status.isoReady && downloadedBytes > 0 && progressPct !== null && (
+                <div className="w-full rounded-xl bg-white/[0.04] border border-white/12 px-3.5 py-2.5 space-y-1.5 text-left">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-300">Yuklab olingan qism</span>
+                    <span className="font-mono-tabular font-semibold text-sky-300">{progressPct}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-sky-400"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <div className="text-[10px] text-slate-400 font-mono-tabular">
+                    {formatBytesCompact(downloadedBytes)} / {formatBytesCompact(totalBytes)}
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onStart}
+                className="inline-flex items-center justify-center gap-2.5 px-8 py-3.5 rounded-xl bg-sky-500 hover:bg-sky-400 active:scale-[0.99] text-slate-950 font-semibold text-base transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300 shadow-[0_8px_30px_rgba(14,165,233,0.28)] whitespace-nowrap"
+              >
+                <Play className="w-4 h-4 fill-current" strokeWidth={2} />
+                <span>Ishga tushirish</span>
+              </button>
+            </div>
           )}
         </div>
       )}

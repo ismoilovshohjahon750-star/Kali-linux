@@ -1,9 +1,31 @@
 services:
   - type: web
-    name: claudewin-linux-mcp
-    env: docker
-    region: oregon
-    plan: standard
+    name: kali-linux-cloud-vm
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/auth/me
+    disk:
+      name: vm-persistent-disk
+      mountPath: /var/data
+      sizeGB: 10
     envVars:
       - key: PORT
-        value: 3000
+        value: "3000"
+      - key: NODE_ENV
+        value: production
+      - key: VM_OS_PRESET
+        value: kali
+      - key: VM_STORAGE_TO_RAM_PERCENT
+        value: "60"
+      - key: RENDER_DISK_PATH
+        value: /var/data
+      - key: AUTO_BOOT_VM
+        value: "1"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: vm-storage
+      - key: NEON_DATABASE_URL
+        sync: false

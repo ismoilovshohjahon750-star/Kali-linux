@@ -1,8 +1,61 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export const WIN8_ISO_EXPECTED_BYTES = 3339649024; // 3.11 GiB exact Win8.1_English_x32.iso
-export const WIN8_ISO_MIN_VALID_BYTES = 3300000000; // Accepts complete 3.11 GiB x86 or 4.02 GiB x64 ISO; rejects truncated ISOs
-export const WIN8_DISK_MIN_VALID_BYTES = 64 * 1024 * 1024; // Valid pre-installed Windows qcow2 is always >= 64 MiB
+export type LinuxVmOsId = 'kali';
+
+export interface LinuxVmOsPreset {
+  id: LinuxVmOsId;
+  name: string;
+  shortName: string;
+  isoFileName: string;
+  diskFileName: string;
+  isoUrl: string;
+  expectedBytes: number;
+  minValidBytes: number;
+  sizeLabel: string;
+  arch: 'x86' | 'x64';
+  diskSizeGb: number;
+  minRamMb: number;
+  maxRamMb: number;
+  windowTitle: string;
+  description: string;
+}
+
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'kali';
+export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
+
+export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
+  kali: {
+    id: 'kali',
+    name: 'Kali Linux 2026.3',
+    shortName: 'Kali',
+    isoFileName: 'kali-linux-2026.3-installer-netinst-amd64.iso',
+    diskFileName: 'kali-disk.qcow2',
+    isoUrl: 'https://cdimage.kali.org/current/kali-linux-2026.3-installer-netinst-amd64.iso',
+    expectedBytes: 746586112, // 712 MiB exact verified kali-linux-2026.3-installer-netinst-amd64.iso
+    minValidBytes: 700000000,
+    sizeLabel: '712 MB',
+    arch: 'x64',
+    diskSizeGb: 16,
+    minRamMb: 1024,
+    maxRamMb: 4096,
+    windowTitle: 'Kali Linux',
+    description:
+      'Rasmiy Kali Linux 2026.3 (64-bit Netinst) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
+  },
+};
+
+export function normalizeLinuxOsId(_raw?: string | null): LinuxVmOsId {
+  return 'kali';
+}
+
+export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {
+  return LINUX_OS_PRESETS[normalizeLinuxOsId(osId)];
+}
+
+// Legacy aliases retained for backwards compatibility with existing callers/tests
+export const WIN8_ISO_EXPECTED_BYTES = LINUX_OS_PRESETS.kali.expectedBytes;
+export const WIN8_ISO_MIN_VALID_BYTES = LINUX_OS_PRESETS.kali.minValidBytes;
+export const WIN8_DISK_MIN_VALID_BYTES = 64 * 1024 * 1024;
 export const WIN8_RAM_BACKING_PATH = '/root/VM/qemu-ram.bin';
 
 export interface ContainerMemInputs {
@@ -12,11 +65,33 @@ export interface ContainerMemInputs {
   cgroupUsageBytes?: number | null;
 }
 
+export interface PersistentRamAllocationInput {
+  totalStorageMb: number;
+  freeStorageMb: number;
+  ramPercent?: number;
+  quotaStorageMb?: number;
+  minRamMb?: number;
+  maxRamMb?: number;
+  existingRamFileMb?: number;
+}
+
+export interface PersistentRamAllocationResult {
+  ramPercent: number;
+  diskPercent: number;
+  effectiveStorageMb: number;
+  usableFreeStorageMb: number;
+  allocatedRamMb: number;
+  reservedDiskMb: number;
+}
+
 export interface QemuLaunchOptions {
   isoPath: string | null;
   diskPath: string;
   bootFlag: 'once=d' | 'order=cd';
   availableRamMb: number;
+  allocatedRamMb?: number;
+  forceDiskBackedRam?: boolean;
+  osName?: string;
   cpuCount?: number;
   ramBackingPath?: string;
   isoSizeBytes?: number;
@@ -34,22 +109,80 @@ export interface QemuLaunchProfile {
 }
 
 const UNLIMITED_CGROUP_BYTES = 1024 * 1024 * 1024 * 1024; // 1 TiB threshold
-const X64_ISO_SIZE_THRESHOLD_BYTES = 4_000_000_000;
 
 /**
- * Validates that windows8.iso is complete and not truncated.
- * Truncated Windows 8.1 ISOs boot WinPE (boot.wim) cleanly but fail at "Setup is starting"
- * with error 0xE0000100 when reading sources\install.wim.
+ * Validates that a downloaded Linux ISO meets the preset's minimum byte size.
  */
+export function isLinuxIsoComplete(sizeBytes: number, osId: LinuxVmOsId = DEFAULT_LINUX_OS_ID): boolean {
+  const preset = getLinuxOsPreset(osId);
+  return Number.isFinite(sizeBytes) && sizeBytes >= preset.minValidBytes;
+}
+
 export function isWin8IsoComplete(sizeBytes: number): boolean {
-  return Number.isFinite(sizeBytes) && sizeBytes >= WIN8_ISO_MIN_VALID_BYTES;
+  return isLinuxIsoComplete(sizeBytes, DEFAULT_LINUX_OS_ID);
 }
 
 /**
- * Validates that a pre-installed Windows 8.1 qcow2 disk image is large enough to contain an OS.
+ * Validates that a pre-installed qcow2 disk image is large enough to contain an OS.
  */
 export function isPreinstalledDiskReady(sizeBytes: number): boolean {
   return Number.isFinite(sizeBytes) && sizeBytes >= WIN8_DISK_MIN_VALID_BYTES;
+}
+
+/**
+ * Allocates a configurable percentage (default 60%) of persistent storage as disk-backed
+ * QEMU guest RAM, reserving the remaining share (default 40%) for persistent disk & ISO data.
+ */
+export function computePersistentRamAllocation(
+  input: PersistentRamAllocationInput,
+): PersistentRamAllocationResult {
+  const rawPct = Number.isFinite(input.ramPercent)
+    ? Number(input.ramPercent)
+    : DEFAULT_STORAGE_TO_RAM_PERCENT;
+  const ramPercent = Math.max(10, Math.min(80, Math.round(rawPct)));
+  const diskPercent = 100 - ramPercent;
+
+  const totalStorageMb = Math.max(0, Math.floor(input.totalStorageMb || 0));
+  const existingRamFileMb = Math.max(0, Math.floor(input.existingRamFileMb || 0));
+  const rawFreeMb = Math.max(0, Math.floor(input.freeStorageMb || 0)) + existingRamFileMb;
+  const quotaMb = Math.max(0, Math.floor(input.quotaStorageMb || 0));
+
+  const effectiveStorageMb =
+    quotaMb > 0
+      ? totalStorageMb > 0
+        ? Math.min(quotaMb, totalStorageMb)
+        : quotaMb
+      : totalStorageMb > 0
+        ? totalStorageMb
+        : 2048;
+
+  const usableFreeStorageMb =
+    rawFreeMb > 0 ? Math.min(effectiveStorageMb, rawFreeMb) : effectiveStorageMb;
+
+  const minRamMb = Math.max(128, Math.floor(input.minRamMb ?? 256));
+  const maxRamMb = Math.max(minRamMb, Math.floor(input.maxRamMb ?? 3072));
+
+  // Take exact ramPercent (60%) of usable persistent storage, aligned to 64 MiB
+  const targetFromStorageMb = Math.floor((usableFreeStorageMb * (ramPercent / 100)) / 64) * 64;
+  // Never allocate more than 75% of real free disk so persistent disk writes stay safe
+  const freeDiskHardCapMb =
+    rawFreeMb > 0 ? Math.floor((rawFreeMb * 0.75) / 64) * 64 : maxRamMb;
+
+  const unclamped = Math.min(targetFromStorageMb, freeDiskHardCapMb);
+  const allocatedRamMb = Math.max(
+    minRamMb,
+    Math.min(maxRamMb, unclamped >= minRamMb ? unclamped : minRamMb),
+  );
+  const reservedDiskMb = Math.max(0, usableFreeStorageMb - allocatedRamMb);
+
+  return {
+    ramPercent,
+    diskPercent,
+    effectiveStorageMb,
+    usableFreeStorageMb,
+    allocatedRamMb,
+    reservedDiskMb,
+  };
 }
 
 /**
@@ -76,7 +209,12 @@ export function validatePreinstalledDiskUrl(rawUrl: string): {
     return { valid: false, url: '', isGzip: false, error: 'URL manzili noto‘g‘ri formatda.' };
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { valid: false, url: '', isGzip: false, error: 'Faqat http:// yoki https:// havolalar qo‘llab-quvvatlanadi.' };
+    return {
+      valid: false,
+      url: '',
+      isGzip: false,
+      error: 'Faqat http:// yoki https:// havolalar qo‘llab-quvvatlanadi.',
+    };
   }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
@@ -93,7 +231,12 @@ export function validatePreinstalledDiskUrl(rawUrl: string): {
     /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
     /^fc|^fd|^fe80:|^::ffff:/i.test(host)
   ) {
-    return { valid: false, url: '', isGzip: false, error: 'Ichki yoki lokal tarmoq manzillariga ruxsat yo‘q.' };
+    return {
+      valid: false,
+      url: '',
+      isGzip: false,
+      error: 'Ichki yoki lokal tarmoq manzillariga ruxsat yo‘q.',
+    };
   }
 
   const pathnameLower = parsed.pathname.toLowerCase();
@@ -102,9 +245,8 @@ export function validatePreinstalledDiskUrl(rawUrl: string): {
 }
 
 /**
- * Returns true when container RAM is too tight for pure anonymous RAM allocation (< 2560 MiB),
- * e.g. Railway 723 MB RAM containers where 512 MB guest RAM causes Windows Setup 0xE0000100.
- * Using file-backed shared memory lets Linux reclaim cold guest pages to disk instead of OOM-killing QEMU.
+ * Returns true when container RAM is tight (< 2560 MiB) and persistent storage-backed RAM
+ * should be used so Linux can page cold guest RAM cleanly without OOM-killing QEMU.
  */
 export function shouldUseDiskBackedRam(availableRamMb: number): boolean {
   return Number.isFinite(availableRamMb) && availableRamMb > 0 && availableRamMb < 2560;
@@ -112,7 +254,7 @@ export function shouldUseDiskBackedRam(availableRamMb: number): boolean {
 
 /**
  * Builds a resilient shell download loop that auto-resumes dropped connections with curl -C -
- * and only moves .part -> final ISO once the file meets WIN8_ISO_MIN_VALID_BYTES.
+ * and only moves .part -> final ISO once the file meets minValidBytes.
  */
 export function buildResumableIsoDownloadScript(
   partPath: string,
@@ -143,10 +285,7 @@ export function buildResumableIsoDownloadScript(
 }
 
 /**
- * Builds a resilient shell download loop for a pre-installed Windows 8.1 .qcow2 (or .qcow2.gz) disk image.
- * Records HTTP Content-Length into a .total sidecar for live UI progress, supports curl -C - resume,
- * optionally decompresses .gz to save disk space, verifies qcow2 structure via qemu-img info,
- * and atomically swaps into the final disk path.
+ * Builds a resilient shell download loop for a pre-installed .qcow2 (or .qcow2.gz) disk image.
  */
 export function buildResumableDiskDownloadScript(
   partPath: string,
@@ -211,7 +350,7 @@ export function buildResumableDiskDownloadScript(
 
 /**
  * Computes effective container total & available RAM in MiB by taking the minimum
- * of /proc/meminfo and Linux cgroup memory limits (Docker / Railway / Kubernetes).
+ * of /proc/meminfo and Linux cgroup memory limits (Docker / Render / Railway).
  */
 export function computeContainerRamMb(input: ContainerMemInputs): {
   totalRamMb: number;
@@ -247,42 +386,48 @@ export function computeContainerRamMb(input: ContainerMemInputs): {
  */
 export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048): number {
   if (!Number.isFinite(availableRamMb) || availableRamMb <= 0) {
-    return Math.min(1536, maxGuestMb);
+    return Math.min(1024, maxGuestMb);
   }
-  const hostReserveMb = availableRamMb >= 2560 ? 512 : availableRamMb >= 1600 ? 384 : 320;
+  const hostReserveMb = availableRamMb >= 2560 ? 512 : availableRamMb >= 1600 ? 384 : 256;
   const candidate = Math.floor((availableRamMb - hostReserveMb) / 64) * 64;
-  return Math.max(512, Math.min(maxGuestMb, candidate));
+  return Math.max(256, Math.min(maxGuestMb, candidate));
 }
 
 /**
- * Builds ordered QEMU launch profiles tuned for Windows 8.1 under QEMU TCG:
- * - Supports both Pre-installed Disk Mode (isoPath = null, boots straight from win8-disk.qcow2)
- *   and ISO Install Mode (isoPath = windows8.iso).
- * - Intel Westmere CPU (fixes Windows 8.1 32-bit black-screen hangs seen on generic qemu64 while keeping full x64 support)
- * - AHCI/SATA (or IDE when WIN8_DISK_BUS=ide) with aio=threads
- * - On low-RAM containers (e.g. Railway 723 MB RAM): 1024M disk-backed RAM with discard-data=on
- *   and single-vCPU TCG (tb-size=96) to eliminate MTTCG boot deadlocks and cgroup thrashing.
+ * Builds ordered QEMU launch profiles tuned for Kali Linux 2026.3 (64-bit)
+ * under QEMU TCG, using persistent storage-backed RAM (60% of persistent storage by default).
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
   const ramBackingPath = opts.ramBackingPath || WIN8_RAM_BACKING_PATH;
-  const useDiskBacked = shouldUseDiskBackedRam(opts.availableRamMb);
-  const isX64Iso = (opts.isoSizeBytes ?? 0) >= X64_ISO_SIZE_THRESHOLD_BYTES;
+  const useDiskBacked = Boolean(opts.forceDiskBackedRam) || shouldUseDiskBackedRam(opts.availableRamMb);
   const hasIso = Boolean(opts.isoPath && opts.isoPath.trim());
   const preferIde = opts.diskBus === 'ide';
+  const vmTitle = (opts.osName || 'Kali Linux').trim();
 
-  const primaryRam = useDiskBacked
-    ? isX64Iso
-      ? 1536
-      : 1024
-    : computeSafeGuestRamMb(opts.availableRamMb, 2048);
-  const fallbackRam = useDiskBacked
-    ? primaryRam
-    : Math.max(1024, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
-  const minimalRam = useDiskBacked ? 1024 : Math.max(512, Math.min(1024, primaryRam));
+  const configuredRam =
+    typeof opts.allocatedRamMb === 'number' && Number.isFinite(opts.allocatedRamMb) && opts.allocatedRamMb >= 256
+      ? Math.floor(opts.allocatedRamMb / 64) * 64
+      : null;
 
-  // Single vCPU on tight TCG containers avoids Windows 8.1 32-bit MTTCG boot deadlocks and saves ~100 MB host RAM
-  const smp = useDiskBacked ? 1 : Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
-  const tcgAccel = useDiskBacked ? 'tcg,tb-size=96' : 'tcg,thread=multi,tb-size=128';
+  const primaryRam = configuredRam
+    ? configuredRam
+    : useDiskBacked
+      ? 1024
+      : computeSafeGuestRamMb(opts.availableRamMb, 2048);
+  const fallbackRam = configuredRam
+    ? Math.max(256, Math.floor((configuredRam * 0.75) / 64) * 64)
+    : useDiskBacked
+      ? primaryRam
+      : Math.max(512, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
+  const minimalRam = Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
+
+  // Single vCPU on tight TCG containers avoids boot contention and saves host RAM
+  const smp = shouldUseDiskBackedRam(opts.availableRamMb)
+    ? 1
+    : Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
+  const tcgAccel = shouldUseDiskBackedRam(opts.availableRamMb)
+    ? 'tcg,tb-size=96'
+    : 'tcg,thread=multi,tb-size=128';
 
   const cdBootIndex = opts.bootFlag === 'once=d' ? 1 : 2;
   const hdBootIndex = hasIso && opts.bootFlag === 'once=d' ? 2 : 1;
@@ -306,9 +451,9 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
 
   const ahciStorageArgs = [
     '-name',
-    'Windows 8',
+    vmTitle,
     '-rtc',
-    'base=localtime',
+    'base=utc',
     '-device',
     'ahci,id=ahci',
     '-drive',
@@ -333,9 +478,9 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
 
   const legacyIdeStorageArgs = [
     '-name',
-    'Windows 8',
+    vmTitle,
     '-rtc',
-    'base=localtime',
+    'base=utc',
     ...(hasIso ? ['-cdrom', String(opts.isoPath)] : []),
     '-drive',
     `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback,aio=threads`,
@@ -430,8 +575,10 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
         'core2duo',
         '-display',
         'gtk,gl=off,show-menubar=off,zoom-to-fit=on',
-        '-nic',
-        'none',
+        '-netdev',
+        'user,id=net0',
+        '-device',
+        'e1000,netdev=net0',
       ],
     },
   ];
@@ -471,27 +618,61 @@ export function extractQemuErrorDetail(stderr: string, exitCode: number | null):
   return `kod: ${exitCode ?? 'noma’lum'}`;
 }
 
+export function computeIsoDownloadPercent(
+  downloadedBytes: number,
+  totalBytes: number,
+  isComplete = false,
+): number {
+  if (isComplete) return 100;
+  const safeDone = Math.max(0, Math.floor(downloadedBytes || 0));
+  const safeTotal = Math.max(1, Math.floor(totalBytes || LINUX_OS_PRESETS.kali.expectedBytes));
+  if (safeDone <= 0) return 0;
+  return Math.min(99, Math.max(1, Math.round((safeDone / safeTotal) * 100)));
+}
+
+export function formatDownloadSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1024 * 1024) {
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+  }
+  if (bytesPerSec >= 1024) {
+    return `${Math.round(bytesPerSec / 1024)} KB/s`;
+  }
+  return `${Math.round(bytesPerSec)} B/s`;
+}
+
 export function formatIsoDownloadStageText(
   partBytes: number,
-  totalBytes = WIN8_ISO_EXPECTED_BYTES,
+  osIdOrTotalBytes: LinuxVmOsId | number = DEFAULT_LINUX_OS_ID,
 ): string {
+  const preset =
+    typeof osIdOrTotalBytes === 'string'
+      ? getLinuxOsPreset(osIdOrTotalBytes)
+      : getLinuxOsPreset(DEFAULT_LINUX_OS_ID);
+  const totalBytes =
+    typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
+      ? osIdOrTotalBytes
+      : preset.expectedBytes;
   const safePart = Math.max(0, Math.floor(partBytes || 0));
-  const totalLabel = totalBytes >= X64_ISO_SIZE_THRESHOLD_BYTES ? '4.02 GB' : '3.11 GB';
+  const totalLabel =
+    typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
+      ? formatBytesCompact(totalBytes)
+      : preset.sizeLabel;
   if (safePart <= 0) {
-    return `Windows 8.1 ISO fayli yuklab olinmoqda (${totalLabel})...`;
+    return `${preset.name} ISO fayli yuklab olinmoqda: 0 B / ${totalLabel} (0%)`;
   }
-  const pct = Math.min(99, Math.max(1, Math.round((safePart / totalBytes) * 100)));
-  return `Windows 8.1 ISO yuklanmoqda: ${formatBytesCompact(safePart)} / ${totalLabel} (${pct}%)`;
+  const pct = computeIsoDownloadPercent(safePart, totalBytes, false);
+  return `${preset.name} ISO yuklanmoqda: ${formatBytesCompact(safePart)} / ${totalLabel} (${pct}%)`;
 }
 
 export function formatDiskDownloadStageText(partBytes: number, totalBytes = 0): string {
   const safePart = Math.max(0, Math.floor(partBytes || 0));
-  const safeTotal = Math.max(safePart + 1, Math.floor(totalBytes || WIN8_ISO_EXPECTED_BYTES));
+  const safeTotal = Math.max(safePart + 1, Math.floor(totalBytes || LINUX_OS_PRESETS.kali.expectedBytes));
   const pct = Math.min(99, Math.max(1, Math.round((safePart / safeTotal) * 100)));
   if (safePart <= 0) {
-    return 'Tayyor Windows 8.1 diski yuklab olinmoqda (0%)...';
+    return 'Tayyor Kali Linux diski yuklab olinmoqda (0%)...';
   }
-  return `Tayyor Windows 8.1 diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
+  return `Tayyor Kali Linux diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
 }
 
 /**
@@ -505,4 +686,3 @@ export function extractStagePercent(stageText?: string | null): number | null {
   if (!Number.isFinite(value)) return null;
   return Math.max(0, Math.min(100, Math.round(value)));
 }
-

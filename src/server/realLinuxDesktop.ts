@@ -12,14 +12,15 @@ import {
 } from '../desktop/bridge.ts';
 import type { AppId } from '../desktop/types.ts';
 import {
-  KALI_DISK_PATH,
-  KALI_ISO_PATH,
-  KALI_RAM_BACKING_PATH,
   cleanTemplateDesktopShell,
-  ensureAutounattendFloppyReady,
   ensureKaliIsoDownloaded,
   ensureQemuInstalled,
   ensureWin8DiskReady,
+  getActiveDiskPath,
+  getActiveIsoPath,
+  getActiveOsId,
+  getActiveOsPreset,
+  getActiveRamBackingPath,
   getConfiguredDiskBus,
   getConfiguredDiskUrl,
   isDiskDownloadActive,
@@ -31,13 +32,16 @@ import {
   triggerKaliIsoDownloadBackground,
   triggerPreinstalledDiskDownloadBackground,
 } from './kaliOffload.ts';
+import { getPersistentStorageStatus } from './persistentStorage.ts';
 import {
   buildQemuLaunchProfiles,
+  computeIsoDownloadPercent,
   extractQemuErrorDetail,
   formatDiskDownloadStageText,
   formatIsoDownloadStageText,
+  isLinuxIsoComplete,
   isPreinstalledDiskReady,
-  isWin8IsoComplete,
+  type LinuxVmOsId,
 } from '../utils/qemuLaunchLogic.ts';
 
 const execAsync = promisify(exec);
@@ -62,7 +66,7 @@ export interface LinuxAudioChunk {
 type AudioListener = (chunk: LinuxAudioChunk) => void;
 
 class RealLinuxDesktopManager {
-  private status: LinuxDesktopStatus = createInitialLinuxStatus(this.hasIsoOnDisk());
+  private status: LinuxDesktopStatus = this.buildBaseStatus();
   private latestFrame: RealAgentFrame | null = null;
   private statusListeners = new Set<StatusListener>();
   private frameListeners = new Set<FrameListener>();
@@ -82,16 +86,83 @@ class RealLinuxDesktopManager {
   private installCorePromise: Promise<boolean> | null = null;
   private aptQueue: Promise<unknown> = Promise.resolve();
   private isoDownloadWatcher: ReturnType<typeof setInterval> | null = null;
+  private isoDownloadAutoBoot = false;
+  private lastIsoPartBytes = 0;
+  private lastIsoPartAt = 0;
+  private isoDownloadSpeedBps = 0;
   private windowFitWatchdog: ReturnType<typeof setInterval> | null = null;
   private intentionalStop = false;
   private captureInFlight: Promise<RealAgentFrame> | null = null;
 
-  private hasIsoOnDisk(): boolean {
+  private readLiveIsoProgress(osOverride?: LinuxVmOsId): {
+    isoReady: boolean;
+    downloadedBytes: number;
+    totalBytes: number;
+    percent: number;
+  } {
+    const osId = getActiveOsId(osOverride);
+    const preset = getActiveOsPreset(osId);
+    const isoPath = getActiveIsoPath(osId);
+    const totalBytes = preset.expectedBytes;
     try {
-      return fs.existsSync(KALI_ISO_PATH) && isWin8IsoComplete(fs.statSync(KALI_ISO_PATH).size);
+      if (fs.existsSync(isoPath)) {
+        const st = fs.statSync(isoPath);
+        if (st.isFile() && isLinuxIsoComplete(st.size, osId)) {
+          return {
+            isoReady: true,
+            downloadedBytes: st.size,
+            totalBytes: Math.max(totalBytes, st.size),
+            percent: 100,
+          };
+        }
+      }
+      const partPath = `${isoPath}.part`;
+      if (fs.existsSync(partPath)) {
+        const st = fs.statSync(partPath);
+        if (st.isFile() && st.size > 0) {
+          return {
+            isoReady: false,
+            downloadedBytes: st.size,
+            totalBytes,
+            percent: computeIsoDownloadPercent(st.size, totalBytes, false),
+          };
+        }
+      }
     } catch {
-      return false;
+      // ignore transient stat errors
     }
+    return {
+      isoReady: false,
+      downloadedBytes: 0,
+      totalBytes,
+      percent: 0,
+    };
+  }
+
+  private buildBaseStatus(osOverride?: LinuxVmOsId): LinuxDesktopStatus {
+    const osId = getActiveOsId(osOverride);
+    const preset = getActiveOsPreset(osId);
+    const storage = getPersistentStorageStatus(osId);
+    const isoProgress = this.readLiveIsoProgress(osId);
+    return {
+      ...createInitialLinuxStatus(isoProgress.isoReady, osId),
+      osId: preset.id,
+      osName: preset.name,
+      isoReady: isoProgress.isoReady,
+      isoDownloading: Boolean(this.isoDownloadWatcher) && !isoProgress.isoReady,
+      isoDownloadPercent: isoProgress.isoReady ? 100 : isoProgress.downloadedBytes > 0 ? isoProgress.percent : null,
+      isoDownloadedBytes: isoProgress.downloadedBytes,
+      isoTotalBytes: isoProgress.totalBytes,
+      isoDownloadSpeedBps: this.isoDownloadSpeedBps,
+      allocatedRamMb: storage.ramAllocation.allocatedRamMb,
+      ramStoragePercent: storage.ramAllocation.ramPercent,
+      persistentStorageProvider: storage.volumeProvider,
+      cloudStorageProvider: storage.activeCloudProvider,
+    };
+  }
+
+  private hasIsoOnDisk(osOverride?: LinuxVmOsId): boolean {
+    return this.readLiveIsoProgress(osOverride).isoReady;
   }
 
   private isPreinstalledDiskMode(): boolean {
@@ -99,10 +170,44 @@ class RealLinuxDesktopManager {
   }
 
   getStatus(): LinuxDesktopStatus {
+    const osId = getActiveOsId();
+    const preset = getActiveOsPreset(osId);
+    const storage = getPersistentStorageStatus(osId);
     const preinstalledDiskMode = this.isPreinstalledDiskMode();
+    const isoProgress = this.readLiveIsoProgress(osId);
+    const diskProgress = preinstalledDiskMode ? readDiskDownloadProgress(osId) : null;
+    const diskReady = preinstalledDiskMode ? isPreinstalledDiskOnDisk(osId) : false;
+
+    const downloadedBytes = preinstalledDiskMode
+      ? diskReady
+        ? diskProgress?.totalBytes || preset.expectedBytes
+        : diskProgress?.partSizeBytes || 0
+      : isoProgress.downloadedBytes;
+    const totalBytes = preinstalledDiskMode
+      ? Math.max(diskProgress?.totalBytes || preset.expectedBytes, downloadedBytes || 1)
+      : isoProgress.totalBytes;
+    const isComplete = preinstalledDiskMode ? diskReady : isoProgress.isoReady;
+    const isoDownloading = Boolean(this.isoDownloadWatcher) && !isComplete;
+    const isoDownloadPercent = isComplete
+      ? 100
+      : isoDownloading || downloadedBytes > 0
+        ? computeIsoDownloadPercent(downloadedBytes, totalBytes, false)
+        : null;
+
     return {
       ...this.status,
-      isoReady: preinstalledDiskMode ? isPreinstalledDiskOnDisk() : this.hasIsoOnDisk(),
+      osId: preset.id,
+      osName: preset.name,
+      allocatedRamMb: storage.ramAllocation.allocatedRamMb,
+      ramStoragePercent: storage.ramAllocation.ramPercent,
+      persistentStorageProvider: storage.volumeProvider,
+      cloudStorageProvider: storage.activeCloudProvider,
+      isoReady: isComplete,
+      isoDownloading,
+      isoDownloadPercent,
+      isoDownloadedBytes: downloadedBytes,
+      isoTotalBytes: totalBytes,
+      isoDownloadSpeedBps: isoDownloading ? this.isoDownloadSpeedBps : 0,
       preinstalledDiskMode,
       vmRunning: Boolean(this.qemuProc && this.qemuProc.exitCode === null),
     };
@@ -177,7 +282,7 @@ class RealLinuxDesktopManager {
   }
 
   setAudioSubscriptionCounts(_speakerCount: number, _micCount: number): void {
-    // Pure QEMU ISO mode streams video directly; PulseAudio template shell removed.
+    // Pure QEMU ISO mode streams video directly.
   }
 
   pushMicAudioBase64(_base64Pcm: string): void {
@@ -190,7 +295,12 @@ class RealLinuxDesktopManager {
     const shouldEmit =
       force ||
       !this.latestFrame ||
-      shouldBroadcastFrame(this.lastBroadcastJpeg, jpeg, now - this.lastBroadcastAt, FRAME_KEEPALIVE_MS);
+      shouldBroadcastFrame(
+        this.lastBroadcastJpeg,
+        jpeg,
+        now - this.lastBroadcastAt,
+        FRAME_KEEPALIVE_MS,
+      );
 
     if (!shouldEmit && this.latestFrame) {
       return this.latestFrame;
@@ -248,19 +358,67 @@ class RealLinuxDesktopManager {
       clearInterval(this.isoDownloadWatcher);
       this.isoDownloadWatcher = null;
     }
+    this.isoDownloadAutoBoot = false;
+    this.isoDownloadSpeedBps = 0;
   }
 
-  private startIsoDownloadWatcher(forceIsoBoot: boolean): void {
+  notifyIsoDownloadStarted(osId: LinuxVmOsId = 'kali'): void {
+    if (this.hasIsoOnDisk(osId)) {
+      this.emitStatus();
+      return;
+    }
+    if (!this.isoDownloadWatcher) {
+      this.startIsoDownloadWatcher(false, osId, false);
+    } else {
+      this.emitStatus();
+    }
+  }
+
+  private startIsoDownloadWatcher(
+    forceIsoBoot: boolean,
+    osId: LinuxVmOsId,
+    autoBootOnComplete = true,
+  ): void {
     this.clearIsoDownloadWatcher();
-    const partPath = `${KALI_ISO_PATH}.part`;
+    this.isoDownloadAutoBoot = autoBootOnComplete;
+    const preset = getActiveOsPreset(osId);
+    const isoPath = getActiveIsoPath(osId);
+    const partPath = `${isoPath}.part`;
     let lastLoggedAt = 0;
     let autoResumeCount = 0;
 
+    try {
+      this.lastIsoPartBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    } catch {
+      this.lastIsoPartBytes = 0;
+    }
+    this.lastIsoPartAt = Date.now();
+    this.isoDownloadSpeedBps = 0;
+
     const updateProgress = async () => {
-      if (this.hasIsoOnDisk()) {
+      if (this.hasIsoOnDisk(osId)) {
+        const shouldAutoBoot = this.isoDownloadAutoBoot;
         this.clearIsoDownloadWatcher();
-        console.log('[Win8 Deploy] Windows 8.1 ISO tayyor -> avto-o‘rnatish va ish stolini ishga tushirish boshlanmoqda...');
-        void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
+        this.status = {
+          ...this.status,
+          isoReady: true,
+          isoDownloading: false,
+          isoDownloadPercent: 100,
+          isoDownloadedBytes: preset.expectedBytes,
+          isoTotalBytes: preset.expectedBytes,
+          isoDownloadSpeedBps: 0,
+          stageText: shouldAutoBoot
+            ? `${preset.name} ISO tayyor (100%) — ishga tushirilmoqda...`
+            : `${preset.name} ISO tayyor (100%).`,
+          error: null,
+        };
+        this.emitStatus();
+        if (shouldAutoBoot) {
+          console.log(
+            `[Linux VM] ${preset.name} ISO tayyor -> ish stolini ishga tushirish boshlanmoqda...`,
+          );
+          void this.startIsoInstallAndBoot({ forceIsoBoot, osId }).catch(() => {});
+        }
         return;
       }
 
@@ -273,82 +431,102 @@ class RealLinuxDesktopManager {
         partBytes = 0;
       }
 
+      const now = Date.now();
+      const elapsedSec = (now - this.lastIsoPartAt) / 1000;
+      if (elapsedSec >= 0.5) {
+        const deltaBytes = partBytes - this.lastIsoPartBytes;
+        if (deltaBytes > 0) {
+          const instantBps = deltaBytes / elapsedSec;
+          this.isoDownloadSpeedBps =
+            this.isoDownloadSpeedBps > 0
+              ? Math.round(this.isoDownloadSpeedBps * 0.65 + instantBps * 0.35)
+              : Math.round(instantBps);
+        } else if (elapsedSec >= 3) {
+          this.isoDownloadSpeedBps = 0;
+        }
+        this.lastIsoPartBytes = partBytes;
+        this.lastIsoPartAt = now;
+      }
+
       const active = await isIsoDownloadActive();
-      if (!active && !this.hasIsoOnDisk()) {
-        // Re-check once more in case mv just completed
-        if (fs.existsSync(KALI_ISO_PATH) && this.hasIsoOnDisk()) {
+      if (!active && !this.hasIsoOnDisk(osId)) {
+        if (fs.existsSync(isoPath) && this.hasIsoOnDisk(osId)) {
+          const shouldAutoBoot = this.isoDownloadAutoBoot;
           this.clearIsoDownloadWatcher();
-          console.log('[Win8 Deploy] Windows 8.1 ISO tayyor -> avto-o‘rnatish boshlanmoqda...');
-          void this.startIsoInstallAndBoot({ forceIsoBoot }).catch(() => {});
+          if (shouldAutoBoot) {
+            console.log(`[Linux VM] ${preset.name} ISO tayyor -> ishga tushirilmoqda...`);
+            void this.startIsoInstallAndBoot({ forceIsoBoot, osId }).catch(() => {});
+          } else {
+            this.emitStatus();
+          }
           return;
         }
-        // Automatically resume background download up to 5 times on transient archive.org disconnects
         if (autoResumeCount < 5) {
           autoResumeCount += 1;
           console.warn(
-            `[Win8 Deploy] ISO yuklash jarayoni qayta davom ettirilmoqda (${autoResumeCount}/5)...`,
+            `[Linux VM] ${preset.name} ISO yuklash qayta davom ettirilmoqda (${autoResumeCount}/5)...`,
           );
-          await triggerKaliIsoDownloadBackground().catch(() => {});
+          await triggerKaliIsoDownloadBackground(osId).catch(() => {});
           return;
         }
         this.clearIsoDownloadWatcher();
         this.status = {
-          ...createInitialLinuxStatus(false),
+          ...this.buildBaseStatus(osId),
           phase: 'error',
-          error: 'Windows 8 ISO yuklab olish to‘xtab qoldi. Qayta boshlash tugmasini bosing.',
+          error: `${preset.name} ISO yuklab olish to‘xtab qoldi. Qayta boshlash tugmasini bosing.`,
         };
         this.emitStatus();
         return;
       }
 
-      const stageText = formatIsoDownloadStageText(partBytes);
-      const now = Date.now();
-      if (now - lastLoggedAt >= 30000) {
+      const stageText = formatIsoDownloadStageText(partBytes, osId);
+      if (now - lastLoggedAt >= 20000) {
         lastLoggedAt = now;
-        console.log(`[Win8 Deploy] ${stageText}`);
+        console.log(`[Linux VM] ${stageText}`);
       }
 
       this.status = {
         ...this.status,
-        phase: 'installing',
+        phase: this.isoDownloadAutoBoot ? 'installing' : this.status.phase,
         running: false,
         isoReady: false,
+        isoDownloading: true,
+        isoDownloadPercent: computeIsoDownloadPercent(partBytes, preset.expectedBytes, false),
+        isoDownloadedBytes: partBytes,
+        isoTotalBytes: preset.expectedBytes,
+        isoDownloadSpeedBps: this.isoDownloadSpeedBps,
         stageText,
         error: null,
       };
       this.emitStatus();
     };
 
-    setTimeout(() => {
-      if (this.isoDownloadWatcher) {
-        void updateProgress();
-      }
-    }, 1200).unref?.();
+    void updateProgress();
     this.isoDownloadWatcher = setInterval(() => {
       void updateProgress();
-    }, 2500);
+    }, 1000);
     this.isoDownloadWatcher.unref?.();
   }
 
-  private startDiskDownloadWatcher(): void {
+  private startDiskDownloadWatcher(osId: LinuxVmOsId): void {
     this.clearIsoDownloadWatcher();
 
     const updateProgress = async () => {
-      if (isPreinstalledDiskOnDisk()) {
+      if (isPreinstalledDiskOnDisk(osId)) {
         this.clearIsoDownloadWatcher();
-        void this.startIsoInstallAndBoot().catch(() => {});
+        void this.startIsoInstallAndBoot({ osId }).catch(() => {});
         return;
       }
 
-      const { partSizeBytes, totalBytes } = readDiskDownloadProgress();
+      const { partSizeBytes, totalBytes } = readDiskDownloadProgress(osId);
       const active = await isDiskDownloadActive();
-      if (!active && !isPreinstalledDiskOnDisk()) {
+      if (!active && !isPreinstalledDiskOnDisk(osId)) {
         this.clearIsoDownloadWatcher();
         this.status = {
-          ...createInitialLinuxStatus(false),
+          ...this.buildBaseStatus(osId),
           phase: 'error',
           error:
-            'Tayyor Windows 8.1 diski (.qcow2) yuklab olish to‘xtab qoldi. Havolani tekshiring va qayta boshlang.',
+            'Tayyor Linux diski (.qcow2) yuklab olish to‘xtab qoldi. Havolani tekshiring va qayta boshlang.',
         };
         this.emitStatus();
         return;
@@ -375,7 +553,7 @@ class RealLinuxDesktopManager {
   private spawnSafe(cmd: string, args: string[], opts: SpawnOptions): ChildProcess {
     const child = spawn(cmd, args, opts);
     child.on('error', (err) => {
-      console.error(`[Win8 QEMU] Spawn error (${cmd}):`, (err as Error).message);
+      console.error(`[Linux QEMU] Spawn error (${cmd}):`, (err as Error).message);
     });
     return child;
   }
@@ -546,7 +724,11 @@ class RealLinuxDesktopManager {
   async startIsoInstallAndBoot(opts?: {
     forceIsoBoot?: boolean;
     resetDisk?: boolean;
+    osId?: LinuxVmOsId;
   }): Promise<LinuxDesktopStatus> {
+    const activeOsId = getActiveOsId(opts?.osId);
+    const preset = getActiveOsPreset(activeOsId);
+
     if (opts?.resetDisk) {
       this.shutdown();
       await new Promise((r) => setTimeout(r, 250));
@@ -558,6 +740,7 @@ class RealLinuxDesktopManager {
       return this.startingPromise;
     }
     if (this.isoDownloadWatcher && !opts?.forceIsoBoot && !opts?.resetDisk) {
+      this.isoDownloadAutoBoot = true;
       return this.getStatus();
     }
 
@@ -568,12 +751,16 @@ class RealLinuxDesktopManager {
         this.lastBroadcastJpeg = null;
         this.qemuWindowId = null;
 
+        const isoPath = getActiveIsoPath(activeOsId);
+        const diskPath = getActiveDiskPath(activeOsId);
+        const storage = getPersistentStorageStatus(activeOsId);
+
         this.status = {
-          ...createInitialLinuxStatus(this.hasIsoOnDisk()),
+          ...this.buildBaseStatus(activeOsId),
           phase: 'installing',
           stageText: opts?.resetDisk
-            ? 'Virtual disk tozalanmoqda va qayta o‘rnatish tayyorlanmoqda...'
-            : 'Virtual mashina muhiti tayyorlanmoqda...',
+            ? `${preset.name} virtual diski tozalanmoqda...`
+            : `${preset.name} muhiti tayyorlanmoqda (${storage.ramAllocation.ramPercent}% doimiy xotira → ${storage.ramAllocation.allocatedRamMb} MB RAM)...`,
         };
         this.emitStatus();
 
@@ -587,7 +774,7 @@ class RealLinuxDesktopManager {
         this.status = {
           ...this.status,
           phase: 'installing',
-          stageText: 'QEMU virtualizator va virtual disk tayyorlanmoqda...',
+          stageText: `QEMU virtualizator va ${preset.name} virtual diski tayyorlanmoqda...`,
         };
         this.emitStatus();
 
@@ -597,19 +784,19 @@ class RealLinuxDesktopManager {
         const usePreinstalledDisk =
           !opts?.forceIsoBoot &&
           !opts?.resetDisk &&
-          (Boolean(diskCfg.url) || isPreinstalledDiskOnDisk());
+          (Boolean(diskCfg.url) || isPreinstalledDiskOnDisk(activeOsId));
 
         if (usePreinstalledDisk) {
           this.status = {
             ...this.status,
             phase: 'installing',
-            stageText: 'Tayyor Windows 8.1 diski (.qcow2) tekshirilmoqda...',
+            stageText: 'Tayyor Linux diski (.qcow2) tekshirilmoqda...',
           };
           this.emitStatus();
 
-          if (!isPreinstalledDiskOnDisk()) {
-            await triggerPreinstalledDiskDownloadBackground();
-            const progress = readDiskDownloadProgress();
+          if (!isPreinstalledDiskOnDisk(activeOsId)) {
+            await triggerPreinstalledDiskDownloadBackground({ osId: activeOsId });
+            const progress = readDiskDownloadProgress(activeOsId);
             this.status = {
               ...this.status,
               phase: 'installing',
@@ -619,7 +806,7 @@ class RealLinuxDesktopManager {
               error: null,
             };
             this.emitStatus();
-            this.startDiskDownloadWatcher();
+            this.startDiskDownloadWatcher(activeOsId);
             return this.getStatus();
           }
 
@@ -628,20 +815,20 @@ class RealLinuxDesktopManager {
             ...this.status,
             isoReady: true,
             phase: 'installing',
-            stageText: 'Tayyor Windows 8.1 diski ishga tushirilmoqda...',
+            stageText: `Tayyor ${preset.name} diski ishga tushirilmoqda...`,
           };
           this.emitStatus();
         } else {
           this.status = {
             ...this.status,
             phase: 'installing',
-            stageText: 'Windows 8 ISO fayli tekshirilmoqda...',
+            stageText: `${preset.name} ISO fayli tekshirilmoqda...`,
           };
           this.emitStatus();
 
-          await ensureKaliIsoDownloaded().catch(() => {});
-          if (!this.hasIsoOnDisk()) {
-            const partPath = `${KALI_ISO_PATH}.part`;
+          await ensureKaliIsoDownloaded(activeOsId).catch(() => {});
+          if (!this.hasIsoOnDisk(activeOsId)) {
+            const partPath = `${isoPath}.part`;
             let partBytes = 0;
             try {
               if (fs.existsSync(partPath)) partBytes = fs.statSync(partPath).size;
@@ -653,11 +840,11 @@ class RealLinuxDesktopManager {
               phase: 'installing',
               running: false,
               isoReady: false,
-              stageText: formatIsoDownloadStageText(partBytes),
+              stageText: formatIsoDownloadStageText(partBytes, activeOsId),
               error: null,
             };
             this.emitStatus();
-            this.startIsoDownloadWatcher(Boolean(opts?.forceIsoBoot));
+            this.startIsoDownloadWatcher(Boolean(opts?.forceIsoBoot), activeOsId);
             return this.getStatus();
           }
 
@@ -667,12 +854,12 @@ class RealLinuxDesktopManager {
             ...this.status,
             isoReady: true,
             phase: 'installing',
-            stageText: 'Windows 8 virtual mashinasi ishga tushirilmoqda...',
+            stageText: `${preset.name} (${storage.ramAllocation.allocatedRamMb} MB RAM — doimiy xotiraning ${storage.ramAllocation.ramPercent}%) ishga tushirilmoqda...`,
           };
           this.emitStatus();
         }
 
-        // Reset bare Xvfb :99 without any fake XFCE/Openbox window manager or wallpaper template
+        // Reset bare Xvfb :99
         await execFileAsync('pkill', ['-f', `Xvfb ${DISPLAY}`]).catch(() => {});
         await new Promise((r) => setTimeout(r, 150));
         try {
@@ -685,7 +872,17 @@ class RealLinuxDesktopManager {
         let xvfbExited: number | null = null;
         this.xvfbProc = this.spawnSafe(
           'Xvfb',
-          [DISPLAY, '-screen', '0', `${SCREEN_W}x${SCREEN_H}x24`, '-ac', '+extension', 'GLX', '+render', '-noreset'],
+          [
+            DISPLAY,
+            '-screen',
+            '0',
+            `${SCREEN_W}x${SCREEN_H}x24`,
+            '-ac',
+            '+extension',
+            'GLX',
+            '+render',
+            '-noreset',
+          ],
           { stdio: 'ignore' },
         );
         this.xvfbProc.once('exit', (code) => {
@@ -710,9 +907,9 @@ class RealLinuxDesktopManager {
         }
 
         const baseEnv = this.env();
-        await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], { env: baseEnv }).catch(
-          () => {},
-        );
+        await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], {
+          env: baseEnv,
+        }).catch(() => {});
 
         // Kill any stray QEMU process holding the qcow2 write lock before checking/creating disk
         await execFileAsync('pkill', ['-x', 'qemu-system-x86_64']).catch(() => {});
@@ -726,24 +923,24 @@ class RealLinuxDesktopManager {
         await execFileAsync('pkill', ['-9', '-x', 'qemu-system-x86_64']).catch(() => {});
         await new Promise((r) => setTimeout(r, 100));
 
-        // Always verify, reset, or create a healthy qcow2 virtual disk before spawning QEMU
+        // Verify, reset, or create healthy qcow2 virtual disk on persistent storage
         if (opts?.resetDisk) {
           try {
-            await resetWin8DiskForReinstall();
+            await resetWin8DiskForReinstall(activeOsId);
           } catch (diskErr) {
             throw new Error(`Virtual diskni tozalab bo‘lmadi: ${(diskErr as Error).message}`);
           }
         } else if (usePreinstalledDisk) {
           try {
-            await execFileAsync('qemu-img', ['info', KALI_DISK_PATH], { timeout: 10000 });
+            await execFileAsync('qemu-img', ['info', diskPath], { timeout: 10000 });
           } catch (diskErr) {
             throw new Error(
-              `Tayyor Windows 8.1 diski shikastlangan yoki qcow2 formatida emas: ${(diskErr as Error).message}`,
+              `Tayyor Linux diski shikastlangan yoki qcow2 formatida emas: ${(diskErr as Error).message}`,
             );
           }
         } else {
           try {
-            await ensureWin8DiskReady();
+            await ensureWin8DiskReady(activeOsId);
           } catch (diskErr) {
             throw new Error(`Virtual diskni yaratib bo‘lmadi: ${(diskErr as Error).message}`);
           }
@@ -751,53 +948,44 @@ class RealLinuxDesktopManager {
 
         let diskSizeBytes = 0;
         try {
-          if (fs.existsSync(KALI_DISK_PATH)) {
-            diskSizeBytes = fs.statSync(KALI_DISK_PATH).size;
+          if (fs.existsSync(diskPath)) {
+            diskSizeBytes = fs.statSync(diskPath).size;
           }
         } catch {
           diskSizeBytes = 0;
         }
 
-        let unattendFloppyPath: string | null = null;
-        if (!usePreinstalledDisk && (!isPreinstalledDiskReady(diskSizeBytes) || opts?.resetDisk)) {
-          this.status = {
-            ...this.status,
-            phase: 'installing',
-            stageText: 'Windows 8.1 avto-o‘rnatish konfiguratsiyasi tayyorlanmoqda...',
-          };
-          this.emitStatus();
-          unattendFloppyPath = await ensureAutounattendFloppyReady(KALI_ISO_PATH).catch(() => null);
-        }
-
-        // When Autounattend floppy is attached on an empty disk, use order=cd (disk0 bootindex=1, cd0 bootindex=2)
-        // so SeaBIOS falls through to CD on first boot, then automatically boots Windows from disk0 across reboots.
-        const bootFlag =
-          usePreinstalledDisk || Boolean(unattendFloppyPath)
-            ? 'order=cd'
-            : resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
+        const bootFlag = usePreinstalledDisk
+          ? 'order=cd'
+          : resolveQemuBootOrder(diskSizeBytes, Boolean(opts?.forceIsoBoot));
 
         let isoSizeBytes = 0;
         if (!usePreinstalledDisk) {
           try {
-            if (fs.existsSync(KALI_ISO_PATH)) {
-              isoSizeBytes = fs.statSync(KALI_ISO_PATH).size;
+            if (fs.existsSync(isoPath)) {
+              isoSizeBytes = fs.statSync(isoPath).size;
             }
           } catch {
             isoSizeBytes = 0;
           }
         }
 
+        // Recompute persistent storage 60% RAM allocation right before spawning QEMU
+        this.cleanupRamBackingFile();
+        const freshStorage = getPersistentStorageStatus(activeOsId);
         const memInfo = readMemInfoMb();
         const profiles = buildQemuLaunchProfiles({
-          isoPath: usePreinstalledDisk ? null : KALI_ISO_PATH,
-          diskPath: KALI_DISK_PATH,
+          isoPath: usePreinstalledDisk ? null : isoPath,
+          diskPath,
           bootFlag,
-          availableRamMb: memInfo.availableRamMb || memInfo.totalRamMb || 2048,
+          availableRamMb: memInfo.availableRamMb || memInfo.totalRamMb || 1024,
+          allocatedRamMb: freshStorage.ramAllocation.allocatedRamMb,
+          forceDiskBackedRam: true,
+          osName: preset.windowTitle,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
-          ramBackingPath: KALI_RAM_BACKING_PATH,
+          ramBackingPath: freshStorage.ramBackingPath,
           isoSizeBytes,
           diskBus: getConfiguredDiskBus(),
-          floppyPath: unattendFloppyPath,
         });
 
         let launchedProc: ChildProcess | null = null;
@@ -838,7 +1026,8 @@ class RealLinuxDesktopManager {
               if (isPostBootExit) {
                 this.latestFrame = null;
                 this.lastBroadcastJpeg = null;
-                const crashed = !this.intentionalStop && (Boolean(signal) || (code !== null && code !== 0));
+                const crashed =
+                  !this.intentionalStop && (Boolean(signal) || (code !== null && code !== 0));
                 const detailMsg =
                   signal === 'SIGKILL'
                     ? 'xotira yetishmasligi (OOM / SIGKILL)'
@@ -846,21 +1035,25 @@ class RealLinuxDesktopManager {
                       ? `signal: ${signal}`
                       : extractQemuErrorDetail(qemuStderr, code);
                 this.status = {
-                  ...createInitialLinuxStatus(this.hasIsoOnDisk()),
+                  ...this.buildBaseStatus(activeOsId),
                   phase: crashed ? 'error' : 'idle',
-                  error: crashed ? `QEMU virtual mashina kutilmaganda to‘xtadi (${detailMsg}).` : null,
+                  error: crashed
+                    ? `QEMU virtual mashina kutilmaganda to‘xtadi (${detailMsg}).`
+                    : null,
                 };
                 this.emitStatus();
               }
             }
           });
 
-          // Wait for QEMU window to map onto Xvfb :99 and fill 1280x720 fullscreen
+          // Wait for QEMU window to map onto Xvfb :99 and fill 1280x720
           let mappedWindow = false;
           for (let i = 0; i < 45; i++) {
             if (qemuEarlyExit !== null) {
               lastErrorDetail = extractQemuErrorDetail(qemuStderr, qemuEarlyExit);
-              console.warn(`[QEMU ${profile.label}] exited early (${lastErrorDetail}), trying fallback if available.`);
+              console.warn(
+                `[QEMU ${profile.label}] exited early (${lastErrorDetail}), trying fallback if available.`,
+              );
               break;
             }
             if (qemuProc.pid) {
@@ -874,10 +1067,9 @@ class RealLinuxDesktopManager {
                   );
                   wid = stdout.trim().split(/\s+/).filter(Boolean).pop();
                 } catch {
-                  // fallback to window name search (e.g. SDL/GTK parent mismatch)
                   const { stdout } = await execFileAsync(
                     'xdotool',
-                    ['search', '--onlyvisible', '--name', 'Windows 8'],
+                    ['search', '--onlyvisible', '--name', preset.windowTitle],
                     { env: qemuEnv },
                   );
                   wid = stdout.trim().split(/\s+/).filter(Boolean).pop();
@@ -899,12 +1091,13 @@ class RealLinuxDesktopManager {
           if (qemuEarlyExit === null) {
             launchedProc = qemuProc;
             if (!mappedWindow) {
-              console.warn(`[QEMU ${profile.label}] running (pid ${qemuProc.pid}) without xdotool wid match.`);
+              console.warn(
+                `[QEMU ${profile.label}] running (pid ${qemuProc.pid}) without xdotool wid match.`,
+              );
             }
             break;
           }
 
-          // Clean up failed process before trying next fallback profile
           if (this.qemuProc === qemuProc) {
             this.qemuProc = null;
           }
@@ -925,6 +1118,12 @@ class RealLinuxDesktopManager {
           running: true,
           vmRunning: true,
           isoReady: true,
+          osId: preset.id,
+          osName: preset.name,
+          allocatedRamMb: freshStorage.ramAllocation.allocatedRamMb,
+          ramStoragePercent: freshStorage.ramAllocation.ramPercent,
+          persistentStorageProvider: freshStorage.volumeProvider,
+          cloudStorageProvider: freshStorage.activeCloudProvider,
           phase: 'running',
           stageText: null,
           error: null,
@@ -933,22 +1132,24 @@ class RealLinuxDesktopManager {
 
         this.startWindowFitWatchdog();
         await this.captureScreenshotFrame(true).catch(() => {});
-        const shouldPressCdBootKey =
+
+        // Automatically press Return at Kali Linux installer boot menu so Graphical Install starts immediately
+        const shouldPressBootEnter =
           !usePreinstalledDisk &&
           (bootFlag === 'once=d' || !isPreinstalledDiskReady(diskSizeBytes));
-        if (shouldPressCdBootKey) {
-          for (const delay of [2200, 4400]) {
+        if (shouldPressBootEnter) {
+          for (const delay of [3500, 6500]) {
             setTimeout(() => {
               if (this.status.running) {
                 void this.focusQemuWindow()
-                  .then(() => execFileAsync('xdotool', ['key', 'space'], { env: this.env() }))
+                  .then(() => execFileAsync('xdotool', ['key', 'Return'], { env: this.env() }))
                   .then(() => this.pushLiveFrame(120))
                   .catch(() => {});
               }
             }, delay).unref?.();
           }
         }
-        for (const refreshDelay of [1200, 12000, 30000]) {
+        for (const refreshDelay of [1200, 8000, 20000]) {
           setTimeout(() => {
             if (this.status.running) {
               void this.captureScreenshotFrame(true).catch(() => {});
@@ -962,7 +1163,7 @@ class RealLinuxDesktopManager {
         this.latestFrame = null;
         this.lastBroadcastJpeg = null;
         this.status = {
-          ...createInitialLinuxStatus(this.hasIsoOnDisk()),
+          ...this.buildBaseStatus(activeOsId),
           phase: 'error',
           stageText: null,
           error: (err as Error).message,
@@ -1075,7 +1276,9 @@ class RealLinuxDesktopManager {
     if (!this.status.running) return 'VM is not running';
     const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
     const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-    await execFileAsync('xdotool', ['mousemove', '--sync', String(cx), String(cy)], { env: this.env() });
+    await execFileAsync('xdotool', ['mousemove', '--sync', String(cx), String(cy)], {
+      env: this.env(),
+    });
     await this.pushLiveFrame(40);
     return `Moved cursor to (${cx}, ${cy})`;
   }
@@ -1131,7 +1334,7 @@ class RealLinuxDesktopManager {
       }
     }
     await this.pushLiveFrame(80);
-    return `Typed ${text.length} chars into Windows 8.1 VM`;
+    return `Typed ${text.length} chars into ${this.status.osName}`;
   }
 
   async pressKey(key: string): Promise<string> {
@@ -1166,7 +1369,10 @@ class RealLinuxDesktopManager {
     const lower = raw.toLowerCase();
     let mapped = keyMap[lower];
     if (!mapped) {
-      const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+      const parts = raw
+        .split('+')
+        .map((p) => p.trim())
+        .filter(Boolean);
       if (parts.length > 1) {
         mapped = parts
           .map((p, idx) => {
@@ -1190,12 +1396,12 @@ class RealLinuxDesktopManager {
   }
 
   async openApp(_app: AppId | string, _payload?: { filePath?: string; url?: string }): Promise<string> {
-    return this.startIsoInstallAndBoot().then(() => 'Windows 8.1 VM started');
+    return this.startIsoInstallAndBoot().then(() => `${this.status.osName} started`);
   }
 
   async captureScreenshotFrame(fresh = false): Promise<RealAgentFrame> {
     if (!this.status.running) {
-      throw new Error('Windows 8.1 VM hali ishga tushirilmagan.');
+      throw new Error(`${this.status.osName} hali ishga tushirilmagan.`);
     }
     if (!fresh && this.latestFrame?.data && Date.now() - this.lastCapturedAt < 500) {
       return this.latestFrame;
@@ -1207,7 +1413,7 @@ class RealLinuxDesktopManager {
       if (fresh) {
         await new Promise((r) => setTimeout(r, 80));
       }
-      const tmpSnap = `/tmp/win8_x11_snap_${process.pid}_${Date.now()}.jpg`;
+      const tmpSnap = `/tmp/linux_x11_snap_${process.pid}_${Date.now()}.jpg`;
       try {
         await execFileAsync('scrot', ['-o', '-q', '80', tmpSnap], { env: this.env() });
         const buf = fs.readFileSync(tmpSnap);
@@ -1230,10 +1436,14 @@ class RealLinuxDesktopManager {
     }
   }
 
-  async restart(forceIsoBoot = false, resetDisk = false): Promise<LinuxDesktopStatus> {
+  async restart(
+    forceIsoBoot = false,
+    resetDisk = false,
+    osId?: LinuxVmOsId,
+  ): Promise<LinuxDesktopStatus> {
     this.shutdown();
     await new Promise((r) => setTimeout(r, 250));
-    return this.startIsoInstallAndBoot({ forceIsoBoot, resetDisk });
+    return this.startIsoInstallAndBoot({ forceIsoBoot, resetDisk, osId });
   }
 
   private cleanupStreamingProcesses(): void {
@@ -1248,7 +1458,7 @@ class RealLinuxDesktopManager {
 
   private cleanupRamBackingFile(): void {
     try {
-      fs.rmSync(KALI_RAM_BACKING_PATH, { force: true });
+      fs.rmSync(getActiveRamBackingPath(), { force: true });
     } catch {
       // ignore
     }
@@ -1277,7 +1487,7 @@ class RealLinuxDesktopManager {
   shutdown(): LinuxDesktopStatus {
     this.intentionalStop = true;
     this.clearIsoDownloadWatcher();
-    this.status = createInitialLinuxStatus(this.hasIsoOnDisk());
+    this.status = this.buildBaseStatus();
     this.cleanupAllProcesses();
     this.latestFrame = null;
     this.lastBroadcastJpeg = null;

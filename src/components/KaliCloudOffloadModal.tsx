@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
+  CheckCircle2,
   Cloud,
   CloudDownload,
   CloudUpload,
   Cpu,
+  Database,
   Download,
   HardDrive,
   Link2,
@@ -24,12 +26,20 @@ import {
   type KaliCloudFileItem,
 } from '../firebase.ts';
 import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
+import {
+  LINUX_OS_PRESETS,
+  computeIsoDownloadPercent,
+  type LinuxVmOsId,
+  type LinuxVmOsPreset,
+} from '../utils/qemuLaunchLogic.ts';
 import { authFetch } from '../utils/siteAuthClient.ts';
 import {
   LIQUID_CARD,
   LIQUID_MODAL_SHELL,
   LIQUID_PILL_BTN,
 } from './liquidGlass.ts';
+
+type CloudProviderId = 'supabase' | 'neon' | 'firebase';
 
 interface KaliLocalCandidate {
   fileName: string;
@@ -38,15 +48,48 @@ interface KaliLocalCandidate {
   updatedAt: string;
 }
 
+interface ExternalProviderSummary {
+  id: 'render' | 'supabase' | 'neon' | 'firebase';
+  label: string;
+  kind: 'volume' | 'cloud';
+  configured: boolean;
+  active: boolean;
+  detail: string;
+}
+
+interface PersistentStoragePayload {
+  volumeProvider: 'render' | 'railway' | 'local';
+  mountPath: string;
+  totalStorageMb: number;
+  freeStorageMb: number;
+  usedStorageMb: number;
+  ramAllocation: {
+    ramPercent: number;
+    diskPercent: number;
+    effectiveStorageMb: number;
+    usableFreeStorageMb: number;
+    allocatedRamMb: number;
+    reservedDiskMb: number;
+  };
+  osId: LinuxVmOsId;
+  activeCloudProvider: CloudProviderId;
+  providers: ExternalProviderSummary[];
+}
+
 interface KaliOffloadStatusPayload {
   totalRamMb: number;
   availableRamMb: number;
   reclaimableCacheBytes: number;
   legacyCorePlusRunning: boolean;
   kaliVm: {
+    osId: LinuxVmOsId;
+    osName: string;
+    osSizeLabel: string;
+    isoFileName: string;
     isoPath: string;
     isoPresent: boolean;
     isoSizeBytes: number;
+    expectedIsoBytes: number;
     partSizeBytes?: number;
     downloading?: boolean;
     diskPath?: string;
@@ -61,7 +104,19 @@ interface KaliOffloadStatusPayload {
     running: boolean;
     pid: number | null;
   };
+  persistentStorage?: PersistentStoragePayload;
+  availableOsPresets?: LinuxVmOsPreset[];
   candidates: KaliLocalCandidate[];
+}
+
+interface UnifiedCloudFile {
+  id: string;
+  provider: CloudProviderId;
+  fileName: string;
+  originalPath: string;
+  content: string;
+  sizeBytes: number;
+  updatedAt: string;
 }
 
 interface KaliCloudOffloadModalProps {
@@ -72,6 +127,8 @@ interface KaliCloudOffloadModalProps {
   onClose: () => void;
 }
 
+const RAM_PERCENT_PRESETS = [50, 60, 70] as const;
+
 export function KaliCloudOffloadModal({
   open,
   operatorEmail,
@@ -81,10 +138,12 @@ export function KaliCloudOffloadModal({
 }: KaliCloudOffloadModalProps) {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [status, setStatus] = useState<KaliOffloadStatusPayload | null>(null);
-  const [cloudFiles, setCloudFiles] = useState<KaliCloudFileItem[]>([]);
+  const [cloudTab, setCloudTab] = useState<CloudProviderId>('firebase');
+  const [cloudFiles, setCloudFiles] = useState<UnifiedCloudFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [optimizing, setOptimizing] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [linkingGoogle, setLinkingGoogle] = useState(false);
   const [diskUrlInput, setDiskUrlInput] = useState('');
   const [savingDiskUrl, setSavingDiskUrl] = useState(false);
@@ -100,30 +159,68 @@ export function KaliCloudOffloadModal({
     return () => unsub();
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const localRes = await authFetch('/api/linux/offload/status', { cache: 'no-store' });
-      const localData = (await localRes.json().catch(() => null)) as KaliOffloadStatusPayload | null;
-      if (localRes.ok && localData) {
-        setStatus(localData);
-        if (!diskUrlDirtyRef.current) {
-          setDiskUrlInput(localData.kaliVm.diskUrl || '');
-        }
-      }
+  const loadCloudFilesForProvider = useCallback(async (provider: CloudProviderId) => {
+    if (provider === 'firebase') {
       if (auth.currentUser?.uid) {
-        const items = await listKaliFilesFromFirestore(auth.currentUser.uid);
-        setCloudFiles(items);
+        const items: KaliCloudFileItem[] = await listKaliFilesFromFirestore(auth.currentUser.uid);
+        setCloudFiles(
+          items.map((item) => ({
+            id: item.id,
+            provider: 'firebase',
+            fileName: item.fileName,
+            originalPath: item.originalPath,
+            content: item.content,
+            sizeBytes: item.sizeBytes,
+            updatedAt: item.updatedAt,
+          })),
+        );
       } else {
         setCloudFiles([]);
       }
-    } catch (err) {
-      setErrorMsg((err as Error)?.message || 'Ma’lumotlarni yuklashda xatolik.');
-    } finally {
-      setLoading(false);
+      return;
     }
+
+    const res = await authFetch(`/api/storage/cloud/files?provider=${encodeURIComponent(provider)}`, {
+      cache: 'no-store',
+    });
+    const data = (await res.json().catch(() => null)) as {
+      files?: UnifiedCloudFile[];
+      error?: string;
+    } | null;
+    if (!res.ok) {
+      setCloudFiles([]);
+      return;
+    }
+    setCloudFiles(Array.isArray(data?.files) ? data.files : []);
   }, []);
+
+  const refreshAll = useCallback(
+    async (overrideProvider?: CloudProviderId) => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const localRes = await authFetch('/api/linux/offload/status', { cache: 'no-store' });
+        const localData = (await localRes.json().catch(() => null)) as KaliOffloadStatusPayload | null;
+        let nextProvider: CloudProviderId = overrideProvider || cloudTab;
+        if (localRes.ok && localData) {
+          setStatus(localData);
+          if (!diskUrlDirtyRef.current) {
+            setDiskUrlInput(localData.kaliVm.diskUrl || '');
+          }
+          if (!overrideProvider && localData.persistentStorage?.activeCloudProvider) {
+            nextProvider = localData.persistentStorage.activeCloudProvider;
+            setCloudTab(nextProvider);
+          }
+        }
+        await loadCloudFilesForProvider(nextProvider);
+      } catch (err) {
+        setErrorMsg((err as Error)?.message || 'Ma’lumotlarni yuklashda xatolik.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [cloudTab, loadCloudFilesForProvider],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -146,11 +243,60 @@ export function KaliCloudOffloadModal({
           if (data) setStatus(data);
         })
         .catch(() => {});
-    }, 3000);
+    }, 1500);
     return () => clearInterval(interval);
   }, [open, isAnyDownloadActive]);
 
   if (!open) return null;
+
+  const storage = status?.persistentStorage;
+  const activeOsId: LinuxVmOsId = 'kali';
+  const activeRamPercent = storage?.ramAllocation.ramPercent ?? 60;
+  const activeCloudMeta = storage?.providers.find((p) => p.id === cloudTab);
+  const canUseSelectedCloud =
+    cloudTab === 'firebase' ? Boolean(fbUser) : Boolean(activeCloudMeta?.configured);
+
+  const handleUpdateStorageConfig = async (patch: {
+    osId?: LinuxVmOsId;
+    ramPercent?: number;
+    activeCloudProvider?: CloudProviderId;
+  }) => {
+    if (savingConfig) return;
+    setSavingConfig(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/storage/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        status?: KaliOffloadStatusPayload;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || 'Sozlamani saqlab bo‘lmadi.');
+      }
+      if (data?.status) {
+        setStatus(data.status);
+      }
+      if (patch.activeCloudProvider) {
+        setCloudTab(patch.activeCloudProvider);
+        await loadCloudFilesForProvider(patch.activeCloudProvider);
+      }
+      if (patch.osId) {
+        const chosen = LINUX_OS_PRESETS[patch.osId];
+        setFeedback(`Operatsion tizim ${chosen.name} ga o‘zgartirildi.`);
+      } else if (patch.ramPercent) {
+        setFeedback(`Doimiy xotiraning ${patch.ramPercent}% qismi VM RAM ga ajratildi.`);
+      }
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Sozlamani yangilashda xatolik.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
 
   const handleLinkFirebase = async () => {
     if (linkingGoogle) return;
@@ -160,8 +306,7 @@ export function KaliCloudOffloadModal({
     try {
       const { user } = await signInWithAllowedGooglePopup();
       setFbUser(user);
-      const items = await listKaliFilesFromFirestore(user.uid);
-      setCloudFiles(items);
+      await loadCloudFilesForProvider('firebase');
       setFeedback('Firebase bulut xotirasi ulandi.');
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Google orqali bulutga ulab bo‘lmadi.');
@@ -171,51 +316,72 @@ export function KaliCloudOffloadModal({
   };
 
   const handleOffloadFile = async (candidate: KaliLocalCandidate) => {
-    if (busyPath || !fbUser) return;
+    if (busyPath || !canUseSelectedCloud) return;
     setBusyPath(candidate.originalPath);
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const readRes = await authFetch('/api/linux/offload/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath: candidate.originalPath }),
-      });
-      const readData = (await readRes.json().catch(() => ({}))) as {
-        fileName?: string;
-        originalPath?: string;
-        content?: string;
-        sizeBytes?: number;
-        error?: string;
-      };
-      if (!readRes.ok || !readData.content || !readData.originalPath || !readData.fileName) {
-        throw new Error(readData.error || 'Faylni o‘qib bo‘lmadi.');
+      if (cloudTab === 'firebase') {
+        if (!fbUser) return;
+        const readRes = await authFetch('/api/linux/offload/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: candidate.originalPath }),
+        });
+        const readData = (await readRes.json().catch(() => ({}))) as {
+          fileName?: string;
+          originalPath?: string;
+          content?: string;
+          sizeBytes?: number;
+          error?: string;
+        };
+        if (!readRes.ok || !readData.content || !readData.originalPath || !readData.fileName) {
+          throw new Error(readData.error || 'Faylni o‘qib bo‘lmadi.');
+        }
+
+        await saveKaliFileToFirestore(fbUser.uid, fbUser.email || operatorEmail, operatorName, {
+          fileName: readData.fileName,
+          originalPath: readData.originalPath,
+          content: readData.content,
+          sizeBytes: Number(readData.sizeBytes || readData.content.length),
+          offloadedFromLocal: true,
+        });
+
+        const rmRes = await authFetch('/api/linux/offload/remove-local', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: candidate.originalPath }),
+        });
+        const rmData = (await rmRes.json().catch(() => ({}))) as {
+          status?: KaliOffloadStatusPayload;
+          error?: string;
+        };
+        if (!rmRes.ok) {
+          throw new Error(rmData.error || 'Mahalliy nusxani o‘chirishda xatolik.');
+        }
+        if (rmData.status) setStatus(rmData.status);
+      } else {
+        const res = await authFetch('/api/storage/cloud/offload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: cloudTab,
+            filePath: candidate.originalPath,
+            removeLocal: true,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          status?: KaliOffloadStatusPayload;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'Faylni bulutga saqlab bo‘lmadi.');
+        }
+        if (data.status) setStatus(data.status);
       }
 
-      await saveKaliFileToFirestore(fbUser.uid, fbUser.email || operatorEmail, operatorName, {
-        fileName: readData.fileName,
-        originalPath: readData.originalPath,
-        content: readData.content,
-        sizeBytes: Number(readData.sizeBytes || readData.content.length),
-        offloadedFromLocal: true,
-      });
-
-      const rmRes = await authFetch('/api/linux/offload/remove-local', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath: candidate.originalPath }),
-      });
-      const rmData = (await rmRes.json().catch(() => ({}))) as {
-        status?: KaliOffloadStatusPayload;
-        error?: string;
-      };
-      if (!rmRes.ok) {
-        throw new Error(rmData.error || 'Mahalliy nusxani o‘chirishda xatolik.');
-      }
-      if (rmData.status) setStatus(rmData.status);
-      const items = await listKaliFilesFromFirestore(fbUser.uid);
-      setCloudFiles(items);
-      setFeedback(`${candidate.fileName} bulutga o‘tkazildi va diskdan tozalandi.`);
+      await loadCloudFilesForProvider(cloudTab);
+      setFeedback(`${candidate.fileName} doimiy bulut xotirasiga ko‘chirildi.`);
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Faylni bulutga o‘tkazib bo‘lmadi.');
     } finally {
@@ -223,7 +389,7 @@ export function KaliCloudOffloadModal({
     }
   };
 
-  const handleRestoreFile = async (item: KaliCloudFileItem) => {
+  const handleRestoreFile = async (item: UnifiedCloudFile) => {
     if (busyPath) return;
     setBusyPath(item.id);
     setErrorMsg(null);
@@ -253,13 +419,26 @@ export function KaliCloudOffloadModal({
     }
   };
 
-  const handleDeleteCloudFile = async (item: KaliCloudFileItem) => {
-    if (busyPath || !fbUser) return;
+  const handleDeleteCloudFile = async (item: UnifiedCloudFile) => {
+    if (busyPath) return;
     setBusyPath(item.id);
     setErrorMsg(null);
     setFeedback(null);
     try {
-      await deleteKaliFileFromFirestore(fbUser.uid, item.id);
+      if (item.provider === 'firebase') {
+        if (!fbUser) return;
+        await deleteKaliFileFromFirestore(fbUser.uid, item.id);
+      } else {
+        const res = await authFetch('/api/storage/cloud/files', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: item.provider, fileId: item.id }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || 'Faylni o‘chirib bo‘lmadi.');
+        }
+      }
       setCloudFiles((prev) => prev.filter((f) => f.id !== item.id));
       setFeedback(`${item.fileName} bulutdan o‘chirildi.`);
     } catch (err) {
@@ -299,19 +478,25 @@ export function KaliCloudOffloadModal({
     }
   };
 
-  const handleStartKaliVm = async (opts?: { forceIsoBoot?: boolean; resetDisk?: boolean }) => {
+  const handleStartLinuxVm = async (opts?: {
+    forceIsoBoot?: boolean;
+    resetDisk?: boolean;
+    osId?: LinuxVmOsId;
+  }) => {
     if (optimizing) return;
     setOptimizing(true);
     setConfirmResetDisk(false);
     setErrorMsg(null);
     setFeedback(null);
     try {
+      const targetOs = opts?.osId || activeOsId;
       const res = await authFetch('/api/linux/vm/start-kali', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           forceIsoBoot: Boolean(opts?.forceIsoBoot),
           resetDisk: Boolean(opts?.resetDisk),
+          osId: targetOs,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -319,41 +504,46 @@ export function KaliCloudOffloadModal({
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || 'Windows 8.1 VM ni ishga tushirib bo‘lmadi.');
+        throw new Error(data.error || 'Linux VM ni ishga tushirib bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
+      const osLabel = LINUX_OS_PRESETS[targetOs].name;
       setFeedback(
         opts?.resetDisk
-          ? 'Virtual disk tozalandi va Windows 8.1 qayta o‘rnatish boshlandi.'
-          : 'Windows 8.1 virtual mashinasi ishga tushirildi.',
+          ? `Virtual disk tozalandi va ${osLabel} yangidan ishga tushirildi.`
+          : `${osLabel} virtual mashinasi ishga tushirildi.`,
       );
       onVmStarted?.();
     } catch (err) {
-      setErrorMsg((err as Error)?.message || 'Windows 8.1 VM ishga tushirishda xatolik.');
+      setErrorMsg((err as Error)?.message || 'Linux VM ishga tushirishda xatolik.');
     } finally {
       setOptimizing(false);
     }
   };
 
-  const handleDownloadKaliIso = async () => {
+  const handleDownloadIso = async () => {
     if (optimizing) return;
     setOptimizing(true);
     setErrorMsg(null);
     setFeedback(null);
     try {
-      const res = await authFetch('/api/linux/vm/download-kali', { method: 'POST' });
+      const res = await authFetch('/api/linux/vm/download-kali', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ osId: activeOsId }),
+      });
       const data = (await res.json().catch(() => ({}))) as {
         status?: KaliOffloadStatusPayload;
         error?: string;
       };
       if (!res.ok) {
-        throw new Error(data.error || 'Windows 8.1 ISO faylini yuklab bo‘lmadi.');
+        throw new Error(data.error || 'Linux ISO faylini yuklab bo‘lmadi.');
       }
       if (data.status) setStatus(data.status);
       setFeedback(
         data.status?.kaliVm.isoPresent
-          ? 'Windows 8.1 ISO tayyor.'
-          : 'Windows 8.1 ISO fonda yuklab olish boshlandi.',
+          ? `${LINUX_OS_PRESETS[activeOsId].name} ISO tayyor.`
+          : `${LINUX_OS_PRESETS[activeOsId].name} ISO fonda yuklab olish boshlandi.`,
       );
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'ISO yuklashda xatolik.');
@@ -393,7 +583,7 @@ export function KaliCloudOffloadModal({
       diskUrlDirtyRef.current = false;
       setFeedback(
         data.status?.kaliVm.diskPresent
-          ? 'Tayyor Windows 8.1 diski mavjud — to‘g‘ridan-to‘g‘ri ishga tushirishingiz mumkin.'
+          ? 'Tayyor Linux diski mavjud — to‘g‘ridan-to‘g‘ri ishga tushirishingiz mumkin.'
           : 'Tayyor disk havolasi saqlandi va fonda yuklab olish boshlandi.',
       );
     } catch (err) {
@@ -451,10 +641,10 @@ export function KaliCloudOffloadModal({
             </div>
             <div className="min-w-0">
               <h2 id="cloud-offload-title" className="text-sm font-semibold text-white truncate">
-                Windows 8.1 — Bulut Xotira va VM Boshqaruvi
+                Doimiy Xotira va Kali Linux VM Boshqaruvi
               </h2>
               <p className="text-[11px] text-white/60 truncate">
-                Virtual disk, ISO holati, Firestore buluti va keshni tozalash
+                Kali Linux 2026.3 · 60% xotira → RAM · Render, Supabase, Neon va Firebase
               </p>
             </div>
           </div>
@@ -462,7 +652,7 @@ export function KaliCloudOffloadModal({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => void refreshAll()}
+              onClick={() => void refreshAll(cloudTab)}
               disabled={loading}
               aria-label="Yangilash"
               className="p-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/80 cursor-pointer disabled:opacity-50"
@@ -472,7 +662,7 @@ export function KaliCloudOffloadModal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Bulut oynasini yopish"
+              aria-label="Doimiy xotira oynasini yopish"
               className="p-2 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white/80 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -493,125 +683,229 @@ export function KaliCloudOffloadModal({
             </div>
           )}
 
+          {/* 60% Persistent Storage -> RAM Allocation & Volume Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className={`${LIQUID_CARD} p-3 flex items-center gap-2.5`}>
-              <Cpu className="w-4 h-4 text-cyan-300 shrink-0" strokeWidth={1.75} />
-              <div className="min-w-0">
-                <div className="text-[11px] text-white/55">Bo‘sh xotira (RAM)</div>
-                <div className="text-xs font-semibold text-white">
-                  {status ? `${status.availableRamMb} / ${status.totalRamMb} MB` : 'Yuklanmoqda...'}
-                </div>
+            <div className={`${LIQUID_CARD} p-3 space-y-1.5`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-white/55 flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" strokeWidth={1.75} />
+                  <span>RAM (doimiy xotiradan)</span>
+                </span>
+                <span className="text-[11px] font-semibold text-cyan-200">{activeRamPercent}%</span>
+              </div>
+              <div className="text-xs font-semibold text-white">
+                {storage
+                  ? `${storage.ramAllocation.allocatedRamMb} MB VM RAM`
+                  : 'Yuklanmoqda...'}
+              </div>
+              <div className="flex items-center gap-1 pt-0.5">
+                {RAM_PERCENT_PRESETS.map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    disabled={savingConfig}
+                    onClick={() => void handleUpdateStorageConfig({ ramPercent: pct })}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer disabled:opacity-50 ${
+                      activeRamPercent === pct
+                        ? 'bg-cyan-500/25 border-cyan-300/60 text-cyan-100'
+                        : 'bg-white/[0.05] border-white/12 text-white/65 hover:bg-white/[0.1]'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className={`${LIQUID_CARD} p-3 flex items-center gap-2.5`}>
-              <HardDrive className="w-4 h-4 text-sky-300 shrink-0" strokeWidth={1.75} />
-              <div className="min-w-0">
-                <div className="text-[11px] text-white/55">Ortiqcha kesh</div>
-                <div className="text-xs font-semibold text-white">
-                  {status ? formatBytesCompact(status.reclaimableCacheBytes) : '...'}
-                </div>
+            <div className={`${LIQUID_CARD} p-3 space-y-1`}>
+              <div className="text-[11px] text-white/55 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-sky-300 shrink-0" strokeWidth={1.75} />
+                <span>
+                  {storage?.volumeProvider === 'render'
+                    ? 'Render Doimiy Disk'
+                    : storage?.volumeProvider === 'railway'
+                      ? 'Railway Disk'
+                      : 'Lokal Disk'}
+                </span>
+              </div>
+              <div className="text-xs font-semibold text-white truncate">
+                {storage
+                  ? `${storage.freeStorageMb} / ${storage.totalStorageMb} MB bo‘sh`
+                  : '...'}
+              </div>
+              <div className="text-[10px] text-white/50 truncate">
+                {storage?.mountPath || '/root/VM'} · {100 - activeRamPercent}% disk uchun
               </div>
             </div>
 
-            <div className={`${LIQUID_CARD} p-3 flex items-center justify-between gap-2`}>
-              <div className="min-w-0">
-                <div className="text-[11px] text-white/55">
-                  {status?.kaliVm.preinstalledDiskMode ? 'Tayyor Windows 8.1 diski' : 'Windows 8.1 ISO'}
-                </div>
-                <div className="text-xs font-semibold text-white truncate">
-                  {status?.kaliVm.running
-                    ? 'Faol (QEMU)'
-                    : status?.kaliVm.preinstalledDiskMode
-                      ? status.kaliVm.diskPresent
-                        ? `Tayyor (${formatBytesCompact(status.kaliVm.diskSizeBytes || 0)})`
-                        : status.kaliVm.diskPartSizeBytes
-                          ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.diskPartSizeBytes)}${
-                              status.kaliVm.diskTotalBytes
-                                ? ` / ${formatBytesCompact(status.kaliVm.diskTotalBytes)}`
-                                : ''
-                            })`
-                          : status.kaliVm.diskDownloading
-                            ? 'Yuklanmoqda...'
-                            : 'Kutilmoqda'
+            <div className={`${LIQUID_CARD} p-3 flex flex-col justify-between gap-2`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-white/55 truncate">
+                    {status?.kaliVm.osName || 'Kali Linux 2026.3'}
+                  </div>
+                  <div className="text-xs font-semibold text-white truncate">
+                    {status?.kaliVm.running
+                      ? 'Faol (QEMU)'
                       : status?.kaliVm.isoPresent
-                        ? `Tayyor (${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
+                        ? `Tayyor (100% · ${formatBytesCompact(status.kaliVm.isoSizeBytes)})`
                         : status?.kaliVm.downloading
-                          ? status.kaliVm.partSizeBytes
-                            ? `Yuklanmoqda (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
-                            : 'Yuklanmoqda...'
+                          ? `Yuklanmoqda · ${computeIsoDownloadPercent(
+                              status.kaliVm.partSizeBytes || 0,
+                              status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                              false,
+                            )}%`
                           : status?.kaliVm.partSizeBytes
-                            ? `To‘xtagan (${formatBytesCompact(status.kaliVm.partSizeBytes)} / 3.11 GB)`
-                            : 'Yuklanmagan'}
+                            ? `To‘xtagan · ${computeIsoDownloadPercent(
+                                status.kaliVm.partSizeBytes,
+                                status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                                false,
+                              )}%`
+                            : 'Yuklanmagan (0%)'}
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {status && !status.kaliVm.preinstalledDiskMode && !status.kaliVm.isoPresent && (
+                <div className="flex items-center gap-1 shrink-0">
+                  {status && !status.kaliVm.preinstalledDiskMode && !status.kaliVm.isoPresent && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadIso()}
+                      disabled={optimizing}
+                      aria-label="Kali Linux ISO faylini yuklab qo‘yish"
+                      className="px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-medium text-sky-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3 h-3" strokeWidth={1.75} />
+                      <span>ISO</span>
+                    </button>
+                  )}
+                  {!status?.kaliVm.running && (
+                    <button
+                      type="button"
+                      onClick={() => void handleStartLinuxVm({ osId: 'kali' })}
+                      disabled={optimizing}
+                      aria-label="Kali Linux VM ni ishga tushirish"
+                      className="px-2 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Play className="w-3 h-3" strokeWidth={1.75} />
+                      <span>Ishga tushirish</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void handleDownloadKaliIso()}
+                    onClick={() => void handleOptimize()}
                     disabled={optimizing}
-                    aria-label="Windows 8 ISO faylini yuklab qo‘yish"
-                    className="px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-medium text-sky-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="Ortiqcha ISO va kesh fayllarini tozalash"
+                    className="px-2 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-300/40 text-[11px] font-medium text-cyan-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
-                    <Download className="w-3 h-3" strokeWidth={1.75} />
-                    <span>ISO</span>
+                    <Sparkles className="w-3 h-3" strokeWidth={1.75} />
+                    <span>{optimizing ? '...' : 'Tozalash'}</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleOptimize()}
-                  disabled={optimizing}
-                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-300/40 text-[11px] font-medium text-cyan-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Sparkles className="w-3 h-3" strokeWidth={1.75} />
-                  <span>{optimizing ? 'Tozalanmoqda...' : 'Tozalash'}</span>
-                </button>
+                </div>
               </div>
+              {status && !status.kaliVm.isoPresent && (status.kaliVm.downloading || (status.kaliVm.partSizeBytes ?? 0) > 0) && (() => {
+                const pct = computeIsoDownloadPercent(
+                  status.kaliVm.partSizeBytes || 0,
+                  status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                  false,
+                );
+                return (
+                  <div className="space-y-1">
+                    <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-sky-500 to-cyan-300 transition-all duration-300"
+                        style={{ width: `${Math.max(pct, pct > 0 ? 2 : 0)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-white/55 font-mono-tabular">
+                      <span>
+                        {formatBytesCompact(status.kaliVm.partSizeBytes || 0)} / {status.kaliVm.osSizeLabel}
+                      </span>
+                      <span className="text-sky-300 font-semibold">{pct}%</span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
+          {/* Persistent Storage Providers: Render / Supabase / Neon / Firebase */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-white/90 flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
+                <span>Doimiy Xotira Provayderlari (Render · Supabase · Neon · Firebase)</span>
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(storage?.providers || []).map((prov) => (
+                <div
+                  key={prov.id}
+                  className={`${LIQUID_CARD} px-3 py-2.5 flex items-start justify-between gap-2 ${
+                    prov.active ? 'border-emerald-400/45' : ''
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-white flex items-center gap-1.5">
+                      <span className="truncate">{prov.label}</span>
+                      {prov.configured && (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" strokeWidth={2} />
+                      )}
+                    </div>
+                    <p className="text-[10px] text-white/55 leading-snug">{prov.detail}</p>
+                  </div>
+                  {prov.kind === 'cloud' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = prov.id as CloudProviderId;
+                        setCloudTab(next);
+                        void handleUpdateStorageConfig({ activeCloudProvider: next });
+                      }}
+                      className={`px-2 py-1 rounded-md text-[10px] font-medium border shrink-0 cursor-pointer ${
+                        cloudTab === prov.id
+                          ? 'bg-cyan-500/25 border-cyan-300/60 text-cyan-100'
+                          : 'bg-white/[0.05] border-white/15 text-white/75 hover:bg-white/[0.1]'
+                      }`}
+                    >
+                      {cloudTab === prov.id ? 'Faol' : 'Ochish'}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Optional Custom Pre-installed .qcow2 Disk URL */}
           <form
             onSubmit={(e) => void handleSaveDiskUrl(e)}
             className={`${LIQUID_CARD} p-3.5 space-y-2.5 border-sky-400/25`}
           >
             <div className="flex items-center justify-between gap-2">
               <label
-                htmlFor="win8-disk-url-input"
+                htmlFor="vm-disk-url-input"
                 className="flex items-center gap-1.5 text-xs font-semibold text-white"
               >
                 <Link2 className="w-3.5 h-3.5 text-sky-300 shrink-0" strokeWidth={1.75} />
-                <span>Tayyor Windows 8.1 diski (.qcow2 URL)</span>
+                <span>Tayyor Kali Linux diski (.qcow2 URL, ixtiyoriy)</span>
               </label>
               <span className="text-[11px] text-white/60 shrink-0">
                 {status?.kaliVm.diskPresent
                   ? `Tayyor · ${formatBytesCompact(status.kaliVm.diskSizeBytes || 0)}`
                   : status?.kaliVm.diskDownloading
-                    ? `Yuklanmoqda${
-                        status.kaliVm.diskPartSizeBytes
-                          ? ` (${formatBytesCompact(status.kaliVm.diskPartSizeBytes)}${
-                              status.kaliVm.diskTotalBytes
-                                ? ` / ${formatBytesCompact(status.kaliVm.diskTotalBytes)}`
-                                : ''
-                            })`
-                          : '...'
-                      }`
-                    : status?.kaliVm.diskUrlSource === 'env'
-                      ? 'WIN8_DISK_URL'
-                      : 'ISO rejimi'}
+                    ? 'Yuklanmoqda...'
+                    : 'Kali ISO rejimi'}
               </span>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <input
-                id="win8-disk-url-input"
+                id="vm-disk-url-input"
                 type="url"
                 value={diskUrlInput}
                 onChange={(e) => {
                   diskUrlDirtyRef.current = true;
                   setDiskUrlInput(e.target.value);
                 }}
-                placeholder="https://.../win8-disk.qcow2 yoki .qcow2.gz"
+                placeholder="https://.../kali-disk.qcow2 yoki .qcow2.gz"
                 className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950/60 border border-white/15 focus:border-sky-400/60 focus:outline-none text-xs text-white placeholder:text-white/35"
               />
               <div className="flex items-center gap-1.5 shrink-0">
@@ -621,7 +915,7 @@ export function KaliCloudOffloadModal({
                   className="px-3 py-1.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/35 border border-sky-400/45 text-[11px] font-medium text-sky-100 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>{savingDiskUrl ? 'Saqlanmoqda...' : 'Saqlash va yuklash'}</span>
+                  <span>{savingDiskUrl ? 'Saqlanmoqda...' : 'Saqlash'}</span>
                 </button>
                 {status?.kaliVm.diskUrlSource === 'file' && (
                   <button
@@ -636,35 +930,16 @@ export function KaliCloudOffloadModal({
                 )}
               </div>
             </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <p className="text-[11px] text-white/55 leading-relaxed">
-                {status?.kaliVm.diskUrlSource === 'env'
-                  ? 'Railway WIN8_DISK_URL muhit o‘zgaruvchisidan ulangan — Windows Setup o‘tkazib yuboriladi.'
-                  : 'O‘rnatilgan .qcow2 (yoki .qcow2.gz) havolasini kiriting — Windows to‘g‘ridan-to‘g‘ri ish stoliga yuklanadi.'}
-              </p>
-              {status?.kaliVm.diskPresent && !status.kaliVm.running && (
-                <button
-                  type="button"
-                  onClick={() => void handleStartKaliVm()}
-                  disabled={optimizing}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                >
-                  <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
-                  <span>Diskdan ishga tushirish</span>
-                </button>
-              )}
-            </div>
           </form>
 
           {!status?.kaliVm.preinstalledDiskMode && status?.kaliVm.isoPresent && (
             <div className={`${LIQUID_CARD} px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
               <div className="min-w-0">
                 <div className="text-xs font-medium text-white truncate">
-                  windows8.iso
+                  {status.kaliVm.isoFileName}
                 </div>
                 <div className="text-[11px] text-white/55 truncate">
-                  {status.kaliVm.isoPath} · {formatBytesCompact(status.kaliVm.isoSizeBytes)} (14 GB virtual disk)
+                  {status.kaliVm.isoPath} · {formatBytesCompact(status.kaliVm.isoSizeBytes)}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -672,7 +947,7 @@ export function KaliCloudOffloadModal({
                   <>
                     <button
                       type="button"
-                      onClick={() => void handleStartKaliVm({ forceIsoBoot: true, resetDisk: true })}
+                      onClick={() => void handleStartLinuxVm({ forceIsoBoot: true, resetDisk: true })}
                       disabled={optimizing}
                       className="px-2.5 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] font-medium text-rose-100 cursor-pointer disabled:opacity-50"
                     >
@@ -692,32 +967,21 @@ export function KaliCloudOffloadModal({
                     type="button"
                     onClick={() => setConfirmResetDisk(true)}
                     disabled={optimizing}
-                    title="Shikastlangan diskni tozalab Windows 8.1 ni ISO dan yangidan o‘rnatish"
+                    title="Virtual diskni tozalab yangidan boshlash"
                     className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[11px] font-medium text-amber-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
-                    <span>Qayta o‘rnatish</span>
-                  </button>
-                )}
-                {!status.kaliVm.running && (
-                  <button
-                    type="button"
-                    onClick={() => void handleStartKaliVm()}
-                    disabled={optimizing}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    <span>Ishga tushirish</span>
+                    <span>Diskni tozalash</span>
                   </button>
                 )}
               </div>
             </div>
           )}
 
-          {!fbUser && (
+          {cloudTab === 'firebase' && !fbUser && (
             <div className={`${LIQUID_CARD} p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-cyan-400/30`}>
               <div className="text-xs text-white/80 leading-relaxed">
-                Fayllarni Firestore bazasiga xavfsiz ko‘chirish uchun Google hisobini bulutga ulang.
+                Fayllarni Firebase Firestore bulutiga xavfsiz ko‘chirish uchun Google hisobini ulang.
               </div>
               <button
                 type="button"
@@ -736,7 +1000,7 @@ export function KaliCloudOffloadModal({
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-white/90">
-                Lokal fayllar (Bulutga o‘tkazish)
+                Lokal fayllar ({cloudTab.toUpperCase()} ga o‘tkazish)
               </h3>
               <span className="text-[11px] text-white/50">
                 {status?.candidates.length ?? 0} ta fayl
@@ -762,7 +1026,7 @@ export function KaliCloudOffloadModal({
                     </div>
                     <button
                       type="button"
-                      disabled={!fbUser || busyPath === item.originalPath}
+                      disabled={!canUseSelectedCloud || busyPath === item.originalPath}
                       onClick={() => void handleOffloadFile(item)}
                       aria-label={`${item.fileName} faylini bulutga o‘tkazish`}
                       className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-cyan-500/25 border border-white/15 hover:border-cyan-300/45 text-[11px] font-medium text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45"
@@ -779,16 +1043,22 @@ export function KaliCloudOffloadModal({
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-white/90">
-                Firestore bulutidagi fayllar
+                {cloudTab === 'supabase'
+                  ? 'Supabase Storage fayllari'
+                  : cloudTab === 'neon'
+                    ? 'Neon PostgreSQL fayllari'
+                    : 'Firebase Firestore fayllari'}
               </h3>
               <span className="text-[11px] text-white/50">{cloudFiles.length} ta fayl</span>
             </div>
 
             {cloudFiles.length === 0 ? (
               <div className={`${LIQUID_CARD} p-3.5 text-xs text-white/55`}>
-                {fbUser
-                  ? 'Bulutga hali fayl o‘tkazilmagan.'
-                  : 'Bulut fayllarini ko‘rish uchun yuqoridagi Firebase tugmasini bosing.'}
+                {canUseSelectedCloud
+                  ? 'Bu provayderga hali fayl o‘tkazilmagan.'
+                  : cloudTab === 'firebase'
+                    ? 'Bulut fayllarini ko‘rish uchun yuqoridagi Firebase tugmasini bosing.'
+                    : `${cloudTab.toUpperCase()} server muhit o‘zgaruvchilari orqali ulanganda fayllar shu yerda ko‘rinadi.`}
               </div>
             ) : (
               <div className="space-y-2">

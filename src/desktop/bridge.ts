@@ -44,10 +44,20 @@ export interface LinuxDesktopStatus {
   phase?: LinuxBootPhase;
   stageText?: string | null;
   isoReady?: boolean;
+  isoDownloading?: boolean;
+  isoDownloadPercent?: number | null;
+  isoDownloadedBytes?: number;
+  isoTotalBytes?: number;
+  isoDownloadSpeedBps?: number;
   preinstalledDiskMode?: boolean;
   vmRunning?: boolean;
   display: string;
+  osId?: 'kali';
   osName: string;
+  allocatedRamMb?: number;
+  ramStoragePercent?: number;
+  persistentStorageProvider?: 'render' | 'railway' | 'local';
+  cloudStorageProvider?: 'supabase' | 'neon' | 'firebase';
   screenWidth: number;
   screenHeight: number;
   fps: number;
@@ -111,7 +121,10 @@ export function shouldShowCenteredStartButton(
   return status.phase !== 'running' && !status.running;
 }
 
-export function createInitialLinuxStatus(isoReady = false): LinuxDesktopStatus {
+export function createInitialLinuxStatus(
+  isoReady = false,
+  osId: 'kali' = 'kali',
+): LinuxDesktopStatus {
   return {
     available: true,
     running: false,
@@ -120,7 +133,9 @@ export function createInitialLinuxStatus(isoReady = false): LinuxDesktopStatus {
     isoReady,
     vmRunning: false,
     display: ':99',
-    osName: 'Windows 8.1 ISO',
+    osId,
+    osName: 'Kali Linux 2026.3',
+    ramStoragePercent: 60,
     screenWidth: 1280,
     screenHeight: 720,
     fps: 0,

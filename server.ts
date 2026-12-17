@@ -9,21 +9,34 @@ import type { AppId } from './src/desktop/types.ts';
 import { desktopStore } from './src/server/desktopStore.ts';
 import { ensureDriveSeeded, makeWinDir } from './src/server/filesystem.ts';
 import {
-  KALI_ISO_PATH,
-  KALI_ISO_URL,
   cleanTemplateDesktopShell,
-  ensureKaliIsoDownloaded,
+  getActiveIsoPath,
+  getActiveOsPreset,
   getConfiguredDiskUrl,
   getKaliOffloadStatus,
   isPreinstalledDiskOnDisk,
   optimizeKaliLightweight,
+  purgeNonKaliIsoFiles,
   readKaliFileForOffload,
   removeLocalKaliFile,
   restoreKaliFileFromCloud,
   setCustomPreinstalledDiskUrl,
+  stopIsoDownloadProcess,
   triggerKaliIsoDownloadBackground,
   triggerPreinstalledDiskDownloadBackground,
 } from './src/server/kaliOffload.ts';
+import {
+  deleteNeonFile,
+  deleteSupabaseFile,
+  getPersistentStorageStatus,
+  listNeonFiles,
+  listSupabaseFiles,
+  saveNeonFile,
+  saveSupabaseFile,
+  updatePersistentStorageConfig,
+  type CloudStorageProviderId,
+} from './src/server/persistentStorage.ts';
+import { normalizeLinuxOsId } from './src/utils/qemuLaunchLogic.ts';
 import { realLinuxDesktop } from './src/server/realLinuxDesktop.ts';
 import { realWin10Bridge } from './src/server/realWin10Bridge.ts';
 import { renderDesktopPngBase64 } from './src/server/screenshot.ts';
@@ -351,7 +364,12 @@ async function startServer() {
     try {
       const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
       const resetDisk = Boolean(req.body?.resetDisk);
-      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk });
+      const osId = typeof req.body?.osId === 'string' ? normalizeLinuxOsId(req.body.osId) : undefined;
+      if (osId) {
+        updatePersistentStorageConfig({ osId });
+        realLinuxDesktop.notifyStatusChanged();
+      }
+      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk, osId });
       void startPromise.catch(() => {});
       const { status, pending } = await waitForStartupOrCurrent(startPromise);
       res.status(pending ? 202 : 200).json({ status, pending });
@@ -369,7 +387,12 @@ async function startServer() {
     try {
       const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
       const resetDisk = Boolean(req.body?.resetDisk);
-      const restartPromise = realLinuxDesktop.restart(forceIsoBoot, resetDisk);
+      const osId = typeof req.body?.osId === 'string' ? normalizeLinuxOsId(req.body.osId) : undefined;
+      if (osId) {
+        updatePersistentStorageConfig({ osId });
+        realLinuxDesktop.notifyStatusChanged();
+      }
+      const restartPromise = realLinuxDesktop.restart(forceIsoBoot, resetDisk, osId);
       void restartPromise.catch(() => {});
       const { status, pending } = await waitForStartupOrCurrent(restartPromise);
       res.status(pending ? 202 : 200).json({ status, pending });
@@ -428,7 +451,12 @@ async function startServer() {
     try {
       const forceIsoBoot = Boolean(req.body?.forceIsoBoot);
       const resetDisk = Boolean(req.body?.resetDisk);
-      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk });
+      const osId = typeof req.body?.osId === 'string' ? normalizeLinuxOsId(req.body.osId) : undefined;
+      if (osId) {
+        updatePersistentStorageConfig({ osId });
+        realLinuxDesktop.notifyStatusChanged();
+      }
+      const startPromise = realLinuxDesktop.startIsoInstallAndBoot({ forceIsoBoot, resetDisk, osId });
       void startPromise.catch(() => {});
       const { pending } = await waitForStartupOrCurrent(startPromise);
       const status = await getKaliOffloadStatus();
@@ -438,9 +466,15 @@ async function startServer() {
     }
   });
 
-  app.post('/api/linux/vm/download-kali', async (_req, res) => {
+  app.post('/api/linux/vm/download-kali', async (req, res) => {
     try {
-      const status = await triggerKaliIsoDownloadBackground();
+      const osId = typeof req.body?.osId === 'string' ? normalizeLinuxOsId(req.body.osId) : undefined;
+      if (osId) {
+        updatePersistentStorageConfig({ osId });
+        realLinuxDesktop.notifyStatusChanged();
+      }
+      const status = await triggerKaliIsoDownloadBackground(osId);
+      realLinuxDesktop.notifyIsoDownloadStarted(osId);
       res.json({ ok: true, status });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -468,12 +502,127 @@ async function startServer() {
     }
   });
 
-  app.get('/api/linux/vm/download-iso', (_req, res) => {
-    if (fs.existsSync(KALI_ISO_PATH)) {
-      res.download(KALI_ISO_PATH, 'windows8.iso');
+  app.get('/api/storage/status', (_req, res) => {
+    res.json(getPersistentStorageStatus());
+  });
+
+  app.post('/api/storage/config', async (req, res) => {
+    try {
+      const patch: {
+        osId?: 'kali';
+        ramPercent?: number;
+        activeCloudProvider?: CloudStorageProviderId;
+      } = {};
+      if (typeof req.body?.osId === 'string') {
+        patch.osId = normalizeLinuxOsId(req.body.osId);
+        await stopIsoDownloadProcess();
+      }
+      if (typeof req.body?.ramPercent === 'number' && Number.isFinite(req.body.ramPercent)) {
+        patch.ramPercent = req.body.ramPercent;
+      }
+      if (
+        req.body?.activeCloudProvider === 'supabase' ||
+        req.body?.activeCloudProvider === 'neon' ||
+        req.body?.activeCloudProvider === 'firebase'
+      ) {
+        patch.activeCloudProvider = req.body.activeCloudProvider;
+      }
+      updatePersistentStorageConfig(patch);
+      realLinuxDesktop.notifyStatusChanged();
+      const status = await getKaliOffloadStatus();
+      res.json({ ok: true, status, linuxStatus: realLinuxDesktop.getStatus() });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/storage/cloud/files', async (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
       return;
     }
-    res.redirect(302, KALI_ISO_URL);
+    const provider = String(req.query.provider || '').trim().toLowerCase();
+    try {
+      if (provider === 'supabase') {
+        const files = await listSupabaseFiles(user.email);
+        res.json({ ok: true, provider: 'supabase', files });
+        return;
+      }
+      if (provider === 'neon') {
+        const files = await listNeonFiles(user.email);
+        res.json({ ok: true, provider: 'neon', files });
+        return;
+      }
+      res.status(400).json({ error: 'Noto‘g‘ri bulut provayderi tanlandi.' });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/storage/cloud/offload', async (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    const provider = String(req.body?.provider || '').trim().toLowerCase();
+    const filePath = String(req.body?.filePath || '');
+    const removeLocal = req.body?.removeLocal !== false;
+    try {
+      const localFile = readKaliFileForOffload(filePath);
+      const saved =
+        provider === 'supabase'
+          ? await saveSupabaseFile(user.email, localFile)
+          : provider === 'neon'
+            ? await saveNeonFile(user.email, localFile)
+            : null;
+      if (!saved) {
+        res.status(400).json({ error: 'Faqat supabase yoki neon provayderini tanlash mumkin.' });
+        return;
+      }
+      const status = removeLocal
+        ? await removeLocalKaliFile(localFile.originalPath)
+        : await getKaliOffloadStatus();
+      res.json({ ok: true, file: saved, status });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/storage/cloud/files', async (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    const provider = String(req.body?.provider || req.query.provider || '').trim().toLowerCase();
+    const fileId = String(req.body?.fileId || req.query.fileId || '');
+    try {
+      if (provider === 'supabase') {
+        await deleteSupabaseFile(user.email, fileId);
+        res.json({ ok: true });
+        return;
+      }
+      if (provider === 'neon') {
+        await deleteNeonFile(user.email, fileId);
+        res.json({ ok: true });
+        return;
+      }
+      res.status(400).json({ error: 'Noto‘g‘ri bulut provayderi.' });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/linux/vm/download-iso', (_req, res) => {
+    const isoPath = getActiveIsoPath();
+    const preset = getActiveOsPreset();
+    if (fs.existsSync(isoPath)) {
+      res.download(isoPath, preset.isoFileName);
+      return;
+    }
+    res.redirect(302, preset.isoUrl);
   });
 
   app.post('/api/desktop/input', async (req, res) => {
@@ -1098,25 +1247,31 @@ async function startServer() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Windows 8.1 VM server running on http://0.0.0.0:${PORT}`);
+    const preset = getActiveOsPreset();
+    const storage = getPersistentStorageStatus();
+    console.log(
+      `${preset.name} VM server running on http://0.0.0.0:${PORT} | Persistent: ${storage.volumeProvider} (${storage.mountPath}) | RAM: ${storage.ramAllocation.allocatedRamMb} MB (${storage.ramAllocation.ramPercent}%)`,
+    );
     realWin10Bridge.setExecutionTarget('linux');
     cleanTemplateDesktopShell();
+    purgeNonKaliIsoFiles();
 
-    const autoBootEnabled =
-      String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== '0' &&
-      String(process.env.AUTO_BOOT_WIN8 ?? '1').trim().toLowerCase() !== 'false';
+    const rawAutoBoot = String(process.env.AUTO_BOOT_VM ?? process.env.AUTO_BOOT_WIN8 ?? '1')
+      .trim()
+      .toLowerCase();
+    const autoBootEnabled = rawAutoBoot !== '0' && rawAutoBoot !== 'false';
     const isProduction = process.env.NODE_ENV === 'production';
     const diskCfg = getConfiguredDiskUrl();
 
     if (isPreinstalledDiskOnDisk()) {
       if (autoBootEnabled) {
-        console.log('[Win8 AutoBoot] Pre-installed Windows 8.1 disk found -> booting Desktop...');
+        console.log(`[Linux AutoBoot] Pre-installed disk found -> booting ${preset.name}...`);
         void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
-          console.error('[Win8 AutoBoot] Startup boot failed:', (err as Error).message);
+          console.error('[Linux AutoBoot] Startup boot failed:', (err as Error).message);
         });
       }
     } else if (diskCfg.url) {
-      console.log(`[Win8 Disk] Pre-fetching pre-installed disk from ${diskCfg.source} URL...`);
+      console.log(`[Linux Disk] Pre-fetching disk from ${diskCfg.source} URL...`);
       void triggerPreinstalledDiskDownloadBackground()
         .then(() => {
           if (autoBootEnabled) {
@@ -1124,14 +1279,14 @@ async function startServer() {
           }
         })
         .catch((err) => {
-          console.error('[Win8 Disk] Background prefetch failed:', (err as Error).message);
+          console.error('[Linux Disk] Background prefetch failed:', (err as Error).message);
         });
     } else if (autoBootEnabled && isProduction) {
       console.log(
-        '[Win8 AutoInstall] Fresh container detected -> starting hands-free ISO download & unattended Desktop install...',
+        `[Linux AutoBoot] Starting ${preset.name} with ${storage.ramAllocation.ramPercent}% persistent storage (${storage.ramAllocation.allocatedRamMb} MB) allocated to RAM...`,
       );
       void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
-        console.error('[Win8 AutoInstall] Startup auto-install failed:', (err as Error).message);
+        console.error('[Linux AutoBoot] Startup failed:', (err as Error).message);
       });
     }
   });
