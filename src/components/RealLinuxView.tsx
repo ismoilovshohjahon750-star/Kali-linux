@@ -14,6 +14,7 @@ import {
 import {
   isTouchCapableEnvironment,
   resolveKeyboardLockedPortrait,
+  shouldCaptureGlobalRemoteKey,
   shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
 import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
@@ -366,6 +367,7 @@ export function RealLinuxView({
   }, [frame?.data]);
 
   const showLauncher = shouldShowCenteredStartButton(status, Boolean(frame?.data));
+  const isLiveScreenActive = !showLauncher && Boolean(frame?.data);
   const isInstalling = starting || status.phase === 'installing';
   const screenW = frame?.width || status.screenWidth || 1280;
   const screenH = frame?.height || status.screenHeight || 720;
@@ -392,41 +394,81 @@ export function RealLinuxView({
     return mapClientPointToScreen(e.clientX, e.clientY, rect, screenW, screenH, isPortrait);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.target === mobileInputRef.current) return;
-    if (e.metaKey) return;
-    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
+  const onTypeTextRef = useRef(onTypeText);
+  onTypeTextRef.current = onTypeText;
+  const onPressKeyRef = useRef(onPressKey);
+  onPressKeyRef.current = onPressKey;
 
-    if (e.ctrlKey && e.key.length === 1) {
-      e.preventDefault();
-      onPressKey(`ctrl+${e.key.toLowerCase()}`);
-      return;
-    }
+  // Direct PC keyboard & paste capture whenever the live Kali screen is visible
+  // so users can type immediately even without clicking the canvas or after toolbar actions.
+  useEffect(() => {
+    if (!isLiveScreenActive) return;
 
-    if (e.altKey && (e.key === 'F4' || e.key === 'Tab')) {
-      e.preventDefault();
-      onPressKey(`alt+${e.key}`);
-      return;
-    }
+    const hasOpenModal = () =>
+      Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
 
-    if (e.shiftKey && /^F\d{1,2}$/.test(e.key)) {
-      e.preventDefault();
-      onPressKey(`shift+${e.key}`);
-      return;
-    }
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (!shouldCaptureGlobalRemoteKey(e.target, mobileInputRef.current, hasOpenModal())) {
+        return;
+      }
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.metaKey) return;
+      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
 
-    const mapped = SPECIAL_KEY_MAP[e.key];
-    if (mapped) {
-      e.preventDefault();
-      onPressKey(mapped);
-      return;
-    }
+      // Allow Ctrl+V / Ctrl+Shift+V to trigger browser paste so clipboard text types into Kali
+      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'v') {
+        return;
+      }
 
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      onTypeText(e.key, false);
-    }
-  };
+      if (e.ctrlKey && !e.altKey && e.key.length === 1) {
+        e.preventDefault();
+        onPressKeyRef.current(`ctrl+${e.key.toLowerCase()}`);
+        return;
+      }
+
+      if (e.altKey && (e.key === 'F4' || e.key === 'Tab')) {
+        e.preventDefault();
+        onPressKeyRef.current(`alt+${e.key}`);
+        return;
+      }
+
+      if (e.shiftKey && /^F\d{1,2}$/.test(e.key)) {
+        e.preventDefault();
+        onPressKeyRef.current(`shift+${e.key}`);
+        return;
+      }
+
+      const mapped = SPECIAL_KEY_MAP[e.key];
+      if (mapped) {
+        e.preventDefault();
+        onPressKeyRef.current(mapped);
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onTypeTextRef.current(e.key, false);
+      }
+    };
+
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (!shouldCaptureGlobalRemoteKey(e.target, mobileInputRef.current, hasOpenModal())) {
+        return;
+      }
+      const pasted = e.clipboardData?.getData('text/plain') || '';
+      if (pasted.length > 0) {
+        e.preventDefault();
+        onTypeTextRef.current(pasted, false);
+      }
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('paste', handleWindowPaste);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('paste', handleWindowPaste);
+    };
+  }, [isLiveScreenActive]);
 
   const rawProgressPct =
     typeof status.isoDownloadPercent === 'number' && Number.isFinite(status.isoDownloadPercent)
@@ -450,7 +492,6 @@ export function RealLinuxView({
     <div
       ref={containerRef}
       tabIndex={0}
-      onKeyDown={handleKeyDown}
       aria-label={`${activePreset.name} Screen`}
       className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
     >
@@ -475,14 +516,19 @@ export function RealLinuxView({
             onClick={(e) => {
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'left');
+              const pointerType = lastPointerTypeRef.current;
+              const isTouchPointer =
+                pointerType === 'touch' ||
+                pointerType === 'pen' ||
+                (!pointerType && isTouchCapableEnvironment());
               const openKeyboard = shouldOpenRemoteTouchKeyboard({
-                pointerType: lastPointerTypeRef.current,
+                pointerType,
                 touchCapable: isTouchCapableEnvironment(),
                 x,
                 y,
                 screenRegions: frame?.screenRegions,
               });
-              if (openKeyboard) {
+              if (openKeyboard || (keyboardFocused && isTouchPointer)) {
                 focusMobileKeyboardInput(mobileInputRef.current);
               } else {
                 if (keyboardFocused) {
@@ -520,17 +566,19 @@ export function RealLinuxView({
             </div>
           )}
 
-          <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 flex items-center gap-2">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onPressKey('Return')}
-              title="Enter tugmasini yuborish (Davom etish)"
-              className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all shadow-[0_4px_12px_rgba(14,165,233,0.3)] cursor-pointer"
-            >
-              Enter ↵
-            </button>
-          </div>
+          {!keyboardFocused && (
+            <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-20 flex items-center gap-2">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPressKey('Return')}
+                title="Enter tugmasini yuborish (Davom etish)"
+                className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition-all shadow-[0_4px_12px_rgba(14,165,233,0.3)] cursor-pointer"
+              >
+                Enter ↵
+              </button>
+            </div>
+          )}
 
           {audioSupported && (
             <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] right-14 z-20 flex items-center gap-2">

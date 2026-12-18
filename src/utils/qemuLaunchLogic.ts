@@ -94,6 +94,7 @@ export interface QemuLaunchOptions {
   osName?: string;
   cpuCount?: number;
   ramBackingPath?: string;
+  qmpSocketPath?: string;
   isoSizeBytes?: number;
   diskBus?: 'ahci' | 'ide';
   floppyPath?: string | null;
@@ -449,11 +450,17 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       ? ['-drive', `file=${opts.floppyPath.trim()},if=floppy,format=raw,readonly=on`]
       : [];
 
+  const qmpArgs =
+    opts.qmpSocketPath && opts.qmpSocketPath.trim()
+      ? ['-qmp', `unix:${opts.qmpSocketPath.trim()},server=on,wait=off`]
+      : [];
+
   const ahciStorageArgs = [
     '-name',
     vmTitle,
     '-rtc',
     'base=utc',
+    ...qmpArgs,
     '-device',
     'ahci,id=ahci',
     '-drive',
@@ -481,6 +488,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     vmTitle,
     '-rtc',
     'base=utc',
+    ...qmpArgs,
     ...(hasIso ? ['-cdrom', String(opts.isoPath)] : []),
     '-drive',
     `file=${opts.diskPath},format=qcow2,if=ide,cache=writeback,aio=threads`,

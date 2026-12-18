@@ -177,12 +177,17 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Kali Li
     osName: 'Kali Linux',
     ramBackingPath: '/var/data/vm/qemu-ram.bin',
     cpuCount: 2,
+    qmpSocketPath: '/tmp/kali-qemu-qmp.sock',
   });
   assert.equal(kaliProfiles.length, 3);
   assert.equal(kaliProfiles[0].label, 'gtk-ahci-primary');
   assert.equal(kaliProfiles[0].ramMb, 2432);
   assert.equal(kaliProfiles[0].diskBackedRam, true);
   assert.ok(kaliProfiles[0].args.includes('Kali Linux'));
+  for (const profile of kaliProfiles) {
+    assert.ok(profile.args.includes('-qmp'));
+    assert.ok(profile.args.includes('unix:/tmp/kali-qemu-qmp.sock,server=on,wait=off'));
+  }
   assert.ok(
     kaliProfiles[0].args.includes(
       'memory-backend-file,id=ram0,size=2432M,mem-path=/var/data/vm/qemu-ram.bin,share=on,discard-data=on',

@@ -427,6 +427,8 @@ export default function App() {
     }
   }, [syncLinuxFrame]);
 
+  const httpInputQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -440,11 +442,15 @@ export default function App() {
       actionType === 'user:linux_type' ||
       actionType === 'user:linux_key'
     ) {
-      void authFetch('/api/desktop/input', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {});
+      httpInputQueueRef.current = httpInputQueueRef.current
+        .then(() =>
+          authFetch('/api/desktop/input', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).then(() => undefined),
+        )
+        .catch(() => {});
     }
   }, []);
 

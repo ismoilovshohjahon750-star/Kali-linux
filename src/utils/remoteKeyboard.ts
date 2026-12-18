@@ -131,3 +131,60 @@ export function shouldOpenRemoteTouchKeyboard(params: {
   if (!isTouchInput) return false;
   return isPointInRemoteTextInput(params.x, params.y, params.screenRegions);
 }
+
+export interface IncrementalKeyboardDiff {
+  backspaceCount: number;
+  insertText: string;
+}
+
+/**
+ * Computes the minimal Backspace deletions and inserted text required to move
+ * from `prevValue` to `nextValue`. Enables live per-character streaming on
+ * Android Gboard / Samsung Keyboard / iOS even while `isComposing === true`
+ * without dropping or duplicating characters.
+ */
+export function computeIncrementalKeyboardDiff(
+  prevValue: string,
+  nextValue: string,
+): IncrementalKeyboardDiff {
+  const prev = prevValue.replace(/\r\n/g, '\n');
+  const next = nextValue.replace(/\r\n/g, '\n');
+
+  const prevChars = Array.from(prev);
+  const nextChars = Array.from(next);
+
+  let prefix = 0;
+  const maxPrefix = Math.min(prevChars.length, nextChars.length);
+  while (prefix < maxPrefix && prevChars[prefix] === nextChars[prefix]) {
+    prefix += 1;
+  }
+
+  return {
+    backspaceCount: prevChars.length - prefix,
+    insertText: nextChars.slice(prefix).join(''),
+  };
+}
+
+/**
+ * Returns whether a global `window` keyboard/paste event should be captured
+ * and forwarded directly to the live remote VM/PC screen.
+ */
+export function shouldCaptureGlobalRemoteKey(
+  target: EventTarget | null,
+  mobileInput: HTMLInputElement | null,
+  hasOpenModal = false,
+): boolean {
+  if (hasOpenModal) return false;
+  if (target && mobileInput && target === mobileInput) return false;
+  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement) {
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+      return false;
+    }
+    if (target.closest('[role="dialog"], [aria-modal="true"]')) {
+      return false;
+    }
+  }
+  return true;
+}
+

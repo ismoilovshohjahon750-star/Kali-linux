@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeIncrementalKeyboardDiff,
   extractKeyboardDelta,
   isPointInRemoteTextInput,
   KEYBOARD_SENTINEL,
   resolveKeyboardLockedPortrait,
+  shouldCaptureGlobalRemoteKey,
   shouldOpenRemoteTouchKeyboard,
 } from './remoteKeyboard.ts';
 
@@ -122,3 +124,47 @@ test('shouldOpenRemoteTouchKeyboard opens only on touch taps inside visible text
     false,
   );
 });
+
+test('computeIncrementalKeyboardDiff streams Android Gboard composing, backspace, and autocorrect accurately', () => {
+  // Typing letter-by-letter during IME composition
+  assert.deepEqual(computeIncrementalKeyboardDiff(' ', ' k'), {
+    backspaceCount: 0,
+    insertText: 'k',
+  });
+  assert.deepEqual(computeIncrementalKeyboardDiff(' k', ' ka'), {
+    backspaceCount: 0,
+    insertText: 'a',
+  });
+  // CompositionEnd fires with unchanged buffer -> zero duplicate characters
+  assert.deepEqual(computeIncrementalKeyboardDiff(' kali', ' kali'), {
+    backspaceCount: 0,
+    insertText: '',
+  });
+  // Single backspace while composing and when erasing sentinel
+  assert.deepEqual(computeIncrementalKeyboardDiff(' kali', ' kal'), {
+    backspaceCount: 1,
+    insertText: '',
+  });
+  assert.deepEqual(computeIncrementalKeyboardDiff(' ', ''), {
+    backspaceCount: 1,
+    insertText: '',
+  });
+  // Autocorrect replacing misspelled suffix
+  assert.deepEqual(computeIncrementalKeyboardDiff(' hlelo', ' hello'), {
+    backspaceCount: 4,
+    insertText: 'ello',
+  });
+  // Multi-character paste
+  assert.deepEqual(computeIncrementalKeyboardDiff(' ', ' sudo apt update'), {
+    backspaceCount: 0,
+    insertText: 'sudo apt update',
+  });
+});
+
+test('shouldCaptureGlobalRemoteKey blocks when modal is open or target is mobile input', () => {
+  const fakeMobileInput = {} as HTMLInputElement;
+  assert.equal(shouldCaptureGlobalRemoteKey(null, fakeMobileInput, false), true);
+  assert.equal(shouldCaptureGlobalRemoteKey(null, fakeMobileInput, true), false);
+  assert.equal(shouldCaptureGlobalRemoteKey(fakeMobileInput, fakeMobileInput, false), false);
+});
+

@@ -9,6 +9,7 @@ import {
 import {
   isTouchCapableEnvironment,
   resolveKeyboardLockedPortrait,
+  shouldCaptureGlobalRemoteKey,
   shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
 import {
@@ -120,54 +121,86 @@ export function RealWin10View({
     return mapClientPointToScreen(e.clientX, e.clientY, rect, screenW, screenH, isPortrait);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.target === mobileInputRef.current) return;
-    if (isWinLockShortcut(e.key, e.metaKey, e.ctrlKey, e.altKey)) {
-      e.preventDefault();
-      onPressKey('Win+L');
-      return;
-    }
-    if (e.metaKey) return;
-    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
+  const onTypeTextRef = useRef(onTypeText);
+  onTypeTextRef.current = onTypeText;
+  const onPressKeyRef = useRef(onPressKey);
+  onPressKeyRef.current = onPressKey;
+  const hasLiveFrame = Boolean(frame?.data);
 
-    if (e.ctrlKey && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      onPressKey('Ctrl+S');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'c') {
-      e.preventDefault();
-      onPressKey('Ctrl+C');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'v') {
-      e.preventDefault();
-      onPressKey('Ctrl+V');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      onPressKey('Ctrl+A');
-      return;
-    }
-    if (e.altKey && e.key === 'F4') {
-      e.preventDefault();
-      onPressKey('Alt+F4');
-      return;
-    }
+  useEffect(() => {
+    if (!hasLiveFrame) return;
 
-    const mapped = SPECIAL_KEY_MAP[e.key];
-    if (mapped) {
-      e.preventDefault();
-      onPressKey(mapped);
-      return;
-    }
+    const hasOpenModal = () =>
+      Boolean(document.querySelector('[role="dialog"], [aria-modal="true"]'));
 
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      onTypeText(e.key, false);
-    }
-  };
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (!shouldCaptureGlobalRemoteKey(e.target, mobileInputRef.current, hasOpenModal())) {
+        return;
+      }
+      if (e.isComposing || e.keyCode === 229) return;
+      if (isWinLockShortcut(e.key, e.metaKey, e.ctrlKey, e.altKey)) {
+        e.preventDefault();
+        onPressKeyRef.current('Win+L');
+        return;
+      }
+      if (e.metaKey) return;
+      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
+
+      if (e.ctrlKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        onPressKeyRef.current('Ctrl+S');
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        onPressKeyRef.current('Ctrl+C');
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'v') {
+        return;
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        onPressKeyRef.current('Ctrl+A');
+        return;
+      }
+      if (e.altKey && e.key === 'F4') {
+        e.preventDefault();
+        onPressKeyRef.current('Alt+F4');
+        return;
+      }
+
+      const mapped = SPECIAL_KEY_MAP[e.key];
+      if (mapped) {
+        e.preventDefault();
+        onPressKeyRef.current(mapped);
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onTypeTextRef.current(e.key, false);
+      }
+    };
+
+    const handleWindowPaste = (e: ClipboardEvent) => {
+      if (!shouldCaptureGlobalRemoteKey(e.target, mobileInputRef.current, hasOpenModal())) {
+        return;
+      }
+      const pasted = e.clipboardData?.getData('text/plain') || '';
+      if (pasted.length > 0) {
+        e.preventDefault();
+        onTypeTextRef.current(pasted, false);
+      }
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('paste', handleWindowPaste);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('paste', handleWindowPaste);
+    };
+  }, [hasLiveFrame]);
 
   const shouldShowUnlockBar = isLocked || manualUnlockBar;
 
@@ -197,7 +230,6 @@ export function RealWin10View({
     <div
       ref={containerRef}
       tabIndex={0}
-      onKeyDown={handleKeyDown}
       aria-label="Real PC Screen"
       data-locked={isLocked ? 'true' : 'false'}
       data-reconnecting={isReconnecting ? 'true' : 'false'}
@@ -224,14 +256,19 @@ export function RealWin10View({
             onClick={(e) => {
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'left');
+              const pointerType = lastPointerTypeRef.current;
+              const isTouchPointer =
+                pointerType === 'touch' ||
+                pointerType === 'pen' ||
+                (!pointerType && isTouchCapableEnvironment());
               const openKeyboard = shouldOpenRemoteTouchKeyboard({
-                pointerType: lastPointerTypeRef.current,
+                pointerType,
                 touchCapable: isTouchCapableEnvironment(),
                 x,
                 y,
                 screenRegions: frame?.screenRegions,
               });
-              if (openKeyboard) {
+              if (openKeyboard || (keyboardFocused && isTouchPointer)) {
                 focusMobileKeyboardInput(mobileInputRef.current);
               } else {
                 if (keyboardFocused) {

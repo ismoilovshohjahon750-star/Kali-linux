@@ -1,5 +1,6 @@
 import { exec, execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import {
@@ -43,6 +44,11 @@ import {
   isPreinstalledDiskReady,
   type LinuxVmOsId,
 } from '../utils/qemuLaunchLogic.ts';
+import {
+  buildQmpSendKeyCommand,
+  charToQmpKeyChord,
+  keyNameToQmpKeyChord,
+} from '../utils/qemuQmpKeymap.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -51,6 +57,7 @@ const DISPLAY = ':99';
 const SCREEN_W = 1280;
 const SCREEN_H = 720;
 const ROOT_BG_HEX = '#03060C';
+const QMP_SOCKET_PATH = '/tmp/kali-qemu-qmp.sock';
 const JPEG_SOI = Buffer.from([0xff, 0xd8]);
 const JPEG_EOI = Buffer.from([0xff, 0xd9]);
 const FRAME_KEEPALIVE_MS = 6000;
@@ -93,6 +100,16 @@ class RealLinuxDesktopManager {
   private windowFitWatchdog: ReturnType<typeof setInterval> | null = null;
   private intentionalStop = false;
   private captureInFlight: Promise<RealAgentFrame> | null = null;
+  private inputQueue: Promise<unknown> = Promise.resolve();
+  private qmpSocket: net.Socket | null = null;
+  private qmpConnectPromise: Promise<net.Socket | null> | null = null;
+  private qmpBuffer = '';
+  private qmpReady = false;
+  private qmpPendingResolvers: Array<{
+    resolve: (msg: Record<string, unknown>) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
   private readLiveIsoProgress(osOverride?: LinuxVmOsId): {
     isoReady: boolean;
@@ -653,12 +670,210 @@ class RealLinuxDesktopManager {
     return this.installCorePromise;
   }
 
+  private enqueueInput<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.inputQueue.then(task, task);
+    this.inputQueue = run.catch(() => {});
+    return run;
+  }
+
+  private closeQmpSocket(removeFile = false): void {
+    const sock = this.qmpSocket;
+    this.qmpSocket = null;
+    this.qmpConnectPromise = null;
+    this.qmpReady = false;
+    this.qmpBuffer = '';
+
+    const pending = this.qmpPendingResolvers.splice(0, this.qmpPendingResolvers.length);
+    for (const entry of pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('QMP socket closed'));
+    }
+
+    if (sock && !sock.destroyed) {
+      try {
+        sock.destroy();
+      } catch {
+        // ignore socket destroy error
+      }
+    }
+
+    if (removeFile) {
+      try {
+        fs.rmSync(QMP_SOCKET_PATH, { force: true });
+      } catch {
+        // ignore stale socket cleanup error
+      }
+    }
+  }
+
+  private handleQmpLine(line: string): void {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if ('event' in parsed) {
+      return;
+    }
+    const next = this.qmpPendingResolvers.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      next.resolve(parsed);
+    }
+  }
+
+  private waitNextQmpResponse(timeoutMs = 1500): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => {
+      const entry = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.qmpPendingResolvers.indexOf(entry);
+          if (idx >= 0) this.qmpPendingResolvers.splice(idx, 1);
+          reject(new Error('QMP response timeout'));
+        }, timeoutMs),
+      };
+      entry.timer.unref?.();
+      this.qmpPendingResolvers.push(entry);
+    });
+  }
+
+  private ensureQmpConnected(): Promise<net.Socket | null> {
+    if (!this.qemuProc || this.qemuProc.exitCode !== null) {
+      return Promise.resolve(null);
+    }
+    if (this.qmpSocket && !this.qmpSocket.destroyed && this.qmpReady) {
+      return Promise.resolve(this.qmpSocket);
+    }
+    if (this.qmpConnectPromise) {
+      return this.qmpConnectPromise;
+    }
+    if (!fs.existsSync(QMP_SOCKET_PATH)) {
+      return Promise.resolve(null);
+    }
+
+    const connectTask = new Promise<net.Socket | null>((resolve) => {
+      let settled = false;
+      const finish = (sock: net.Socket | null) => {
+        if (settled) return;
+        settled = true;
+        this.qmpConnectPromise = null;
+        resolve(sock);
+      };
+
+      const socket = net.createConnection(QMP_SOCKET_PATH);
+      this.qmpSocket = socket;
+      this.qmpBuffer = '';
+      this.qmpReady = false;
+
+      const greetingPromise = this.waitNextQmpResponse(1500);
+
+      socket.on('data', (chunk: Buffer) => {
+        this.qmpBuffer += chunk.toString('utf8');
+        let idx = this.qmpBuffer.indexOf('\n');
+        while (idx !== -1) {
+          const line = this.qmpBuffer.slice(0, idx);
+          this.qmpBuffer = this.qmpBuffer.slice(idx + 1);
+          this.handleQmpLine(line);
+          idx = this.qmpBuffer.indexOf('\n');
+        }
+      });
+
+      socket.on('error', () => {
+        if (this.qmpSocket === socket) {
+          this.closeQmpSocket(false);
+        }
+        finish(null);
+      });
+
+      socket.on('close', () => {
+        if (this.qmpSocket === socket) {
+          this.closeQmpSocket(false);
+        }
+        finish(null);
+      });
+
+      void greetingPromise
+        .then(async (greeting) => {
+          if (!('QMP' in greeting) || this.qmpSocket !== socket || socket.destroyed) {
+            this.closeQmpSocket(false);
+            finish(null);
+            return;
+          }
+          const capsPromise = this.waitNextQmpResponse(1500);
+          socket.write('{"execute":"qmp_capabilities"}\n');
+          const capsResp = await capsPromise;
+          if ('return' in capsResp && this.qmpSocket === socket && !socket.destroyed) {
+            this.qmpReady = true;
+            finish(socket);
+            return;
+          }
+          this.closeQmpSocket(false);
+          finish(null);
+        })
+        .catch(() => {
+          if (this.qmpSocket === socket) {
+            this.closeQmpSocket(false);
+          }
+          finish(null);
+        });
+    });
+
+    this.qmpConnectPromise = connectTask;
+    return connectTask;
+  }
+
+  private async sendQmpCommand(
+    payload: object,
+    timeoutMs = 1500,
+  ): Promise<boolean> {
+    const socket = await this.ensureQmpConnected();
+    if (!socket || socket.destroyed || !this.qmpReady) return false;
+    try {
+      const respPromise = this.waitNextQmpResponse(timeoutMs);
+      socket.write(`${JSON.stringify(payload)}\n`);
+      const resp = await respPromise;
+      return 'return' in resp;
+    } catch {
+      this.closeQmpSocket(false);
+      return false;
+    }
+  }
+
+  private async sendQmpKeyChord(chord: string[], holdTimeMs = 18): Promise<boolean> {
+    if (!chord.length) return false;
+    return this.sendQmpCommand(buildQmpSendKeyCommand(chord, holdTimeMs));
+  }
+
   private async focusQemuWindow(): Promise<void> {
+    const env = this.env();
+    if (!this.qemuWindowId && this.qemuProc?.pid) {
+      try {
+        const { stdout } = await execFileAsync(
+          'xdotool',
+          ['search', '--onlyvisible', '--pid', String(this.qemuProc.pid)],
+          { env },
+        );
+        const found = stdout.trim().split(/\s+/).filter(Boolean).pop();
+        if (found) {
+          this.qemuWindowId = found;
+        }
+      } catch {
+        // ignore if window search fails
+      }
+    }
     if (!this.qemuWindowId) return;
     try {
-      await execFileAsync('xdotool', ['windowfocus', this.qemuWindowId], { env: this.env() });
+      await execFileAsync('xdotool', ['windowactivate', '--sync', this.qemuWindowId], { env });
     } catch {
-      // ignore if window already focused or closed
+      try {
+        await execFileAsync('xdotool', ['windowfocus', this.qemuWindowId], { env });
+      } catch {
+        // ignore if window already focused or closed
+      }
     }
   }
 
@@ -986,6 +1201,7 @@ class RealLinuxDesktopManager {
           ramBackingPath: freshStorage.ramBackingPath,
           isoSizeBytes,
           diskBus: getConfiguredDiskBus(),
+          qmpSocketPath: QMP_SOCKET_PATH,
         });
 
         let launchedProc: ChildProcess | null = null;
@@ -997,6 +1213,7 @@ class RealLinuxDesktopManager {
           let qemuEarlyExit: number | null = null;
           let qemuStderr = '';
 
+          this.closeQmpSocket(true);
           this.cleanupRamBackingFile();
 
           const qemuProc = this.spawnSafe('qemu-system-x86_64', profile.args, {
@@ -1019,6 +1236,7 @@ class RealLinuxDesktopManager {
             if (this.qemuProc === qemuProc) {
               this.qemuProc = null;
               this.qemuWindowId = null;
+              this.closeQmpSocket(true);
               this.clearWindowFitWatchdog();
               this.cleanupStreamingProcesses();
               this.cleanupRamBackingFile();
@@ -1141,10 +1359,7 @@ class RealLinuxDesktopManager {
           for (const delay of [3500, 6500]) {
             setTimeout(() => {
               if (this.status.running) {
-                void this.focusQemuWindow()
-                  .then(() => execFileAsync('xdotool', ['key', 'Return'], { env: this.env() }))
-                  .then(() => this.pushLiveFrame(120))
-                  .catch(() => {});
+                void this.pressKey('Return').catch(() => {});
               }
             }, delay).unref?.();
           }
@@ -1274,13 +1489,16 @@ class RealLinuxDesktopManager {
 
   async moveMouse(x: number, y: number): Promise<string> {
     if (!this.status.running) return 'VM is not running';
-    const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-    const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-    await execFileAsync('xdotool', ['mousemove', '--sync', String(cx), String(cy)], {
-      env: this.env(),
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
+      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
+      await execFileAsync('xdotool', ['mousemove', '--sync', String(cx), String(cy)], {
+        env: this.env(),
+      });
+      void this.pushLiveFrame(40);
+      return `Moved cursor to (${cx}, ${cy})`;
     });
-    await this.pushLiveFrame(40);
-    return `Moved cursor to (${cx}, ${cy})`;
   }
 
   async click(
@@ -1289,38 +1507,43 @@ class RealLinuxDesktopManager {
     button: 'left' | 'right' | 'middle' | 'double' = 'left',
   ): Promise<string> {
     if (!this.status.running) return 'VM is not running';
-    const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-    const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-    await this.focusQemuWindow();
-    await execFileAsync('xdotool', ['mousemove', String(cx), String(cy)], { env: this.env() });
-    await new Promise((r) => setTimeout(r, 35));
-    const clickArgs =
-      button === 'right'
-        ? ['click', '3']
-        : button === 'middle'
-          ? ['click', '2']
-          : button === 'double'
-            ? ['click', '--repeat', '2', '--delay', '80', '1']
-            : ['click', '1'];
-    await execFileAsync('xdotool', clickArgs, { env: this.env() });
-    void this.pushLiveFrame(80);
-    return `${button} click at (${cx}, ${cy})`;
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
+      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
+      await this.focusQemuWindow();
+      await execFileAsync('xdotool', ['mousemove', String(cx), String(cy)], { env: this.env() });
+      await new Promise((r) => setTimeout(r, 30));
+      const clickArgs =
+        button === 'right'
+          ? ['click', '3']
+          : button === 'middle'
+            ? ['click', '2']
+            : button === 'double'
+              ? ['click', '--repeat', '2', '--delay', '80', '1']
+              : ['click', '1'];
+      await execFileAsync('xdotool', clickArgs, { env: this.env() });
+      void this.pushLiveFrame(80);
+      return `${button} click at (${cx}, ${cy})`;
+    });
   }
 
   async scroll(x: number, y: number, deltaY: number): Promise<void> {
     if (!this.status.running) return;
-    const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-    const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-    const btn = deltaY > 0 ? '5' : '4';
-    await this.focusQemuWindow();
-    await execFileAsync('xdotool', ['mousemove', String(cx), String(cy), 'click', btn], {
-      env: this.env(),
+    await this.enqueueInput(async () => {
+      if (!this.status.running) return;
+      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
+      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
+      const btn = deltaY > 0 ? '5' : '4';
+      await this.focusQemuWindow();
+      await execFileAsync('xdotool', ['mousemove', String(cx), String(cy), 'click', btn], {
+        env: this.env(),
+      });
+      void this.pushLiveFrame(60);
     });
-    void this.pushLiveFrame(60);
   }
 
-  async typeText(text: string, enter = false): Promise<string> {
-    if (!this.status.running) return 'VM is not running';
+  private async fallbackXdotoolTypeText(text: string, enter: boolean): Promise<void> {
     await this.focusQemuWindow();
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -1333,66 +1556,130 @@ class RealLinuxDesktopManager {
         await execFileAsync('xdotool', ['key', 'Return'], { env: this.env() });
       }
     }
-    await this.pushLiveFrame(80);
-    return `Typed ${text.length} chars into ${this.status.osName}`;
+  }
+
+  async typeText(text: string, enter = false): Promise<string> {
+    if (!this.status.running) return 'VM is not running';
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const normalized = text.replace(/\r\n/g, '\n');
+      const qmpSock = await this.ensureQmpConnected();
+
+      if (!qmpSock) {
+        await this.fallbackXdotoolTypeText(normalized, enter);
+        void this.pushLiveFrame(60);
+        return `Typed ${text.length} chars via X11 into ${this.status.osName}`;
+      }
+
+      let fallbackChunk = '';
+      const flushFallbackChunk = async () => {
+        if (!fallbackChunk) return;
+        const toSend = fallbackChunk;
+        fallbackChunk = '';
+        await this.fallbackXdotoolTypeText(toSend, false);
+      };
+
+      for (let i = 0; i < normalized.length; i += 1) {
+        const ch = normalized[i];
+        const chord = charToQmpKeyChord(ch);
+        if (chord) {
+          await flushFallbackChunk();
+          const ok = await this.sendQmpKeyChord(chord, 16);
+          if (!ok) {
+            await this.fallbackXdotoolTypeText(normalized.slice(i), enter);
+            void this.pushLiveFrame(60);
+            return `Typed ${text.length} chars (QMP→X11 fallback) into ${this.status.osName}`;
+          }
+          if (i < normalized.length - 1 || enter) {
+            await new Promise((r) => setTimeout(r, 12));
+          }
+        } else {
+          fallbackChunk += ch;
+        }
+      }
+      await flushFallbackChunk();
+
+      if (enter) {
+        const ok = await this.sendQmpKeyChord(['ret'], 20);
+        if (!ok) {
+          await this.focusQemuWindow();
+          await execFileAsync('xdotool', ['key', 'Return'], { env: this.env() });
+        }
+      }
+
+      void this.pushLiveFrame(60);
+      return `Typed ${text.length} chars via QMP into ${this.status.osName}`;
+    });
   }
 
   async pressKey(key: string): Promise<string> {
     if (!this.status.running) return 'VM is not running';
-    await this.focusQemuWindow();
-    const keyMap: Record<string, string> = {
-      enter: 'Return',
-      return: 'Return',
-      tab: 'Tab',
-      escape: 'Escape',
-      esc: 'Escape',
-      backspace: 'BackSpace',
-      delete: 'Delete',
-      del: 'Delete',
-      space: 'space',
-      up: 'Up',
-      arrowup: 'Up',
-      down: 'Down',
-      arrowdown: 'Down',
-      left: 'Left',
-      arrowleft: 'Left',
-      right: 'Right',
-      arrowright: 'Right',
-      home: 'Home',
-      end: 'End',
-      pageup: 'Prior',
-      pagedown: 'Next',
-      'alt+f4': 'alt+F4',
-      'alt+tab': 'alt+Tab',
-    };
-    const raw = key.trim();
-    const lower = raw.toLowerCase();
-    let mapped = keyMap[lower];
-    if (!mapped) {
-      const parts = raw
-        .split('+')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      if (parts.length > 1) {
-        mapped = parts
-          .map((p, idx) => {
-            const pl = p.toLowerCase();
-            if (idx < parts.length - 1) {
-              if (pl === 'control' || pl === 'ctrl') return 'ctrl';
-              if (pl === 'shift') return 'shift';
-              if (pl === 'alt') return 'alt';
-              return pl;
-            }
-            return keyMap[pl] || (p.length === 1 ? p.toLowerCase() : p);
-          })
-          .join('+');
-      } else {
-        mapped = /^f\d{1,2}$/i.test(raw) ? raw.toUpperCase() : raw;
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const qmpChord = keyNameToQmpKeyChord(key);
+      if (qmpChord) {
+        const sent = await this.sendQmpKeyChord(qmpChord, 20);
+        if (sent) {
+          void this.pushLiveFrame(60);
+          return `Pressed QMP key ${key}`;
+        }
       }
-    }
-    await execFileAsync('xdotool', ['key', mapped], { env: this.env() });
-    await this.pushLiveFrame(80);
-    return `Pressed X11 key ${mapped}`;
+
+      await this.focusQemuWindow();
+      const keyMap: Record<string, string> = {
+        enter: 'Return',
+        return: 'Return',
+        tab: 'Tab',
+        escape: 'Escape',
+        esc: 'Escape',
+        backspace: 'BackSpace',
+        delete: 'Delete',
+        del: 'Delete',
+        space: 'space',
+        up: 'Up',
+        arrowup: 'Up',
+        down: 'Down',
+        arrowdown: 'Down',
+        left: 'Left',
+        arrowleft: 'Left',
+        right: 'Right',
+        arrowright: 'Right',
+        home: 'Home',
+        end: 'End',
+        pageup: 'Prior',
+        pagedown: 'Next',
+        'alt+f4': 'alt+F4',
+        'alt+tab': 'alt+Tab',
+      };
+      const raw = key.trim();
+      const lower = raw.toLowerCase();
+      let mapped = keyMap[lower];
+      if (!mapped) {
+        const parts = raw
+          .split('+')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (parts.length > 1) {
+          mapped = parts
+            .map((p, idx) => {
+              const pl = p.toLowerCase();
+              if (idx < parts.length - 1) {
+                if (pl === 'control' || pl === 'ctrl') return 'ctrl';
+                if (pl === 'shift') return 'shift';
+                if (pl === 'alt') return 'alt';
+                return pl;
+              }
+              return keyMap[pl] || (p.length === 1 ? p.toLowerCase() : p);
+            })
+            .join('+');
+        } else {
+          mapped = /^f\d{1,2}$/i.test(raw) ? raw.toUpperCase() : raw;
+        }
+      }
+      await execFileAsync('xdotool', ['key', mapped], { env: this.env() });
+      void this.pushLiveFrame(60);
+      return `Pressed X11 key ${mapped}`;
+    });
   }
 
   async openApp(_app: AppId | string, _payload?: { filePath?: string; url?: string }): Promise<string> {
@@ -1465,6 +1752,7 @@ class RealLinuxDesktopManager {
   }
 
   private cleanupAllProcesses(): void {
+    this.closeQmpSocket(true);
     this.clearWindowFitWatchdog();
     this.cleanupStreamingProcesses();
     const q = this.qemuProc;
