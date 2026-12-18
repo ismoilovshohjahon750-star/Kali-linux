@@ -14,6 +14,72 @@ const KEYS = [
   ['+/-', '0', '.', '='],
 ];
 
+function evaluateArithmeticExpression(raw: string): number {
+  const input = raw.replace(/\s+/g, '');
+  if (!input || input.length > 200) throw new Error('Invalid expression');
+  let pos = 0;
+
+  const parseExpression = (): number => {
+    let left = parseTerm();
+    while (pos < input.length && (input[pos] === '+' || input[pos] === '-')) {
+      const op = input[pos++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parseFactor();
+    while (pos < input.length && (input[pos] === '*' || input[pos] === '/')) {
+      const op = input[pos++];
+      const right = parseFactor();
+      if (op === '/') {
+        if (right === 0) return NaN;
+        left /= right;
+      } else {
+        left *= right;
+      }
+    }
+    return left;
+  };
+
+  const parseFactor = (): number => {
+    if (input[pos] === '+') {
+      pos++;
+      return parseFactor();
+    }
+    if (input[pos] === '-') {
+      pos++;
+      return -parseFactor();
+    }
+    if (input[pos] === '(') {
+      pos++;
+      const value = parseExpression();
+      if (input[pos] !== ')') throw new Error('Unmatched parenthesis');
+      pos++;
+      return value;
+    }
+    const start = pos;
+    let sawDot = false;
+    while (pos < input.length && ((input[pos] >= '0' && input[pos] <= '9') || input[pos] === '.')) {
+      if (input[pos] === '.') {
+        if (sawDot) throw new Error('Invalid number');
+        sawDot = true;
+      }
+      pos++;
+    }
+    if (pos === start) throw new Error('Unexpected token');
+    const num = Number(input.slice(start, pos));
+    if (!Number.isFinite(num)) throw new Error('Invalid number');
+    return num;
+  };
+
+  const result = parseExpression();
+  if (pos !== input.length) throw new Error('Unexpected trailing input');
+  return result;
+}
+
 export function CalculatorApp({ win, interactive, onUpdate }: CalculatorAppProps) {
   const calc = win.calculator || { display: '0', expression: '' };
 
@@ -48,8 +114,7 @@ export function CalculatorApp({ win, interactive, onUpdate }: CalculatorAppProps
     if (key === '=') {
       try {
         const expr = `${calc.expression}${calc.display}`.replace(/[^0-9+\-*/.() ]/g, '');
-        const fn = new Function(`return (${expr})`) as () => unknown;
-        const result = Number(fn());
+        const result = evaluateArithmeticExpression(expr);
         const formatted = Number.isFinite(result) ? String(Number(result.toFixed(8))) : 'Error';
         onUpdate(win.id, formatted, '');
       } catch {

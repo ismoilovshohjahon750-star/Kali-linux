@@ -180,7 +180,7 @@ export async function syncProfileAndPrefsFromFirestore(
       await setDoc(userRef, {
         uid,
         email: email.toLowerCase(),
-        fullName: fallback.fullName.slice(0, 80),
+        fullName: (fallback.fullName.trim() || 'Operator').slice(0, 80),
         preferredTarget: fallback.preferredTarget,
         language: fallback.language,
         createdAt: serverTimestamp(),
@@ -208,7 +208,7 @@ export async function syncProfileAndPrefsFromFirestore(
       await setDoc(prefRef, {
         ownerUid: uid,
         preferredTarget: mergedTarget,
-        assistantGreeting: fallback.assistantGreeting.slice(0, 160),
+        assistantGreeting: (fallback.assistantGreeting.trim() || 'Salom!').slice(0, 160),
         responseTone: fallback.responseTone,
         themeAccent: fallback.themeAccent,
         autoOpenJarvis: Boolean(fallback.autoOpenJarvis),
@@ -274,7 +274,7 @@ export async function savePreferencesToFirestore(
       await setDoc(userRef, {
         uid,
         email: email.toLowerCase(),
-        fullName: settings.fullName.slice(0, 80),
+        fullName: (settings.fullName.trim() || 'Operator').slice(0, 80),
         preferredTarget: settings.preferredTarget,
         language: settings.language,
         createdAt: serverTimestamp(),
@@ -282,7 +282,7 @@ export async function savePreferencesToFirestore(
       });
     } else {
       await updateDoc(userRef, {
-        fullName: settings.fullName.slice(0, 80),
+        fullName: (settings.fullName.trim() || 'Operator').slice(0, 80),
         preferredTarget: settings.preferredTarget,
         language: settings.language,
         updatedAt: serverTimestamp(),
@@ -302,7 +302,7 @@ export async function savePreferencesToFirestore(
       await setDoc(prefRef, {
         ownerUid: uid,
         preferredTarget: settings.preferredTarget,
-        assistantGreeting: settings.assistantGreeting.slice(0, 160),
+        assistantGreeting: (settings.assistantGreeting.trim() || 'Salom!').slice(0, 160),
         responseTone: settings.responseTone,
         themeAccent: settings.themeAccent,
         autoOpenJarvis: Boolean(settings.autoOpenJarvis),
@@ -313,7 +313,7 @@ export async function savePreferencesToFirestore(
     } else {
       await updateDoc(prefRef, {
         preferredTarget: settings.preferredTarget,
-        assistantGreeting: settings.assistantGreeting.slice(0, 160),
+        assistantGreeting: (settings.assistantGreeting.trim() || 'Salom!').slice(0, 160),
         responseTone: settings.responseTone,
         themeAccent: settings.themeAccent,
         autoOpenJarvis: Boolean(settings.autoOpenJarvis),

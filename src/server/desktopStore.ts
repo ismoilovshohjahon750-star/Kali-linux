@@ -20,6 +20,8 @@ import {
   readWinFile,
   writeWinFile,
 } from './filesystem.ts';
+import { randomBytes } from 'node:crypto';
+import { validatePreinstalledDiskUrl } from '../utils/qemuLaunchLogic.ts';
 import { renderDesktopPngBase64 } from './screenshot.ts';
 import { executeWindowsCommand } from './terminal.ts';
 
@@ -28,7 +30,7 @@ type Listener = (state: DesktopState) => void;
 class DesktopStore {
   private state: DesktopState;
   private listeners = new Set<Listener>();
-  private mcpToken = process.env.MCP_AUTH_TOKEN || 'claudewin-mcp-secret';
+  private mcpToken = (process.env.MCP_AUTH_TOKEN || '').trim() || randomBytes(24).toString('hex');
 
   constructor() {
     ensureDriveSeeded();
@@ -450,10 +452,24 @@ class DesktopStore {
     }
 
     const safeUrl = /^https?:\/\//i.test(normalizedUrl) ? normalizedUrl : `https://${normalizedUrl}`;
+    const urlCheck = validatePreinstalledDiskUrl(safeUrl);
+    if (!urlCheck.valid) {
+      const msg = urlCheck.error || 'URL manzili ruxsat etilmagan.';
+      this.setEdgeTabState(windowId, {
+        title: 'Blocked URL',
+        url: safeUrl,
+        contentText: msg,
+        links: [],
+        loading: false,
+        error: msg,
+      });
+      return { url: safeUrl, title: 'Blocked', contentText: msg, windowId };
+    }
+
     this.setEdgeTabState(windowId, {
       title: 'Loading...',
-      url: safeUrl,
-      contentText: `Fetching ${safeUrl}...`,
+      url: urlCheck.url,
+      contentText: `Fetching ${urlCheck.url}...`,
       links: [],
       loading: true,
     });
@@ -461,8 +477,9 @@ class DesktopStore {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
-      const resp = await fetch(safeUrl, {
+      const resp = await fetch(urlCheck.url, {
         signal: controller.signal,
+        redirect: 'error',
         headers: { 'User-Agent': 'ClaudeWin10-Edge/1.0' },
       });
       clearTimeout(timer);

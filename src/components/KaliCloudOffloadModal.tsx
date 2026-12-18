@@ -139,6 +139,8 @@ export function KaliCloudOffloadModal({
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [status, setStatus] = useState<KaliOffloadStatusPayload | null>(null);
   const [cloudTab, setCloudTab] = useState<CloudProviderId>('firebase');
+  const cloudTabRef = useRef<CloudProviderId>('firebase');
+  cloudTabRef.current = cloudTab;
   const [cloudFiles, setCloudFiles] = useState<UnifiedCloudFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyPath, setBusyPath] = useState<string | null>(null);
@@ -201,7 +203,7 @@ export function KaliCloudOffloadModal({
       try {
         const localRes = await authFetch('/api/linux/offload/status', { cache: 'no-store' });
         const localData = (await localRes.json().catch(() => null)) as KaliOffloadStatusPayload | null;
-        let nextProvider: CloudProviderId = overrideProvider || cloudTab;
+        let nextProvider: CloudProviderId = overrideProvider || cloudTabRef.current;
         if (localRes.ok && localData) {
           setStatus(localData);
           if (!diskUrlDirtyRef.current) {
@@ -219,7 +221,7 @@ export function KaliCloudOffloadModal({
         setLoading(false);
       }
     },
-    [cloudTab, loadCloudFilesForProvider],
+    [loadCloudFilesForProvider],
   );
 
   useEffect(() => {
@@ -229,6 +231,18 @@ export function KaliCloudOffloadModal({
     setFeedback(null);
     void refreshAll();
   }, [open, refreshAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const isAnyDownloadActive = Boolean(
     status?.kaliVm.downloading || status?.kaliVm.diskDownloading,

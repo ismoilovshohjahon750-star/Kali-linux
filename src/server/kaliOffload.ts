@@ -350,9 +350,15 @@ export async function isDiskDownloadActive(): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync('pgrep', [
       '-f',
-      'download-linux-disk\\.sh|\\.qcow2\\.part',
+      '[d]ownload-linux-disk\\.sh',
     ]);
-    return Boolean(stdout.trim());
+    return stdout
+      .trim()
+      .split(/\s+/)
+      .some((p) => {
+        const pid = Number(p);
+        return Number.isFinite(pid) && pid > 0 && pid !== process.pid;
+      });
   } catch {
     return false;
   }
@@ -393,9 +399,13 @@ async function stopDiskDownloadProcess(): Promise<void> {
 async function findRunningPid(pattern: string): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync('pgrep', ['-f', pattern]);
-    const first = stdout.trim().split(/\s+/)[0];
-    const pid = Number(first);
-    return Number.isFinite(pid) && pid > 0 ? pid : null;
+    for (const part of stdout.trim().split(/\s+/)) {
+      const pid = Number(part);
+      if (Number.isFinite(pid) && pid > 0 && pid !== process.pid) {
+        return pid;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -437,9 +447,18 @@ export async function isIsoDownloadActive(): Promise<boolean> {
   }
   activeIsoDownloadPid = null;
   activeIsoDownloadOsId = null;
-  return execAsync('pgrep -f "download-linux-iso\\.sh|\\.iso\\.part" || true')
-    .then((r) => Boolean(r.stdout.trim()))
-    .catch(() => false);
+  try {
+    const { stdout } = await execFileAsync('pgrep', ['-f', '[d]ownload-linux-iso\\.sh']);
+    return stdout
+      .trim()
+      .split(/\s+/)
+      .some((p) => {
+        const pid = Number(p);
+        return Number.isFinite(pid) && pid > 0 && pid !== process.pid;
+      });
+  } catch {
+    return false;
+  }
 }
 
 export async function getKaliOffloadStatus(): Promise<KaliOffloadStatus> {
@@ -593,8 +612,11 @@ export async function restoreKaliFileFromCloud(
     throw new Error('Qaytarish yo‘li xavfsiz emas.');
   }
   const text = String(content ?? '');
-  if (!text || text.length > 65536) {
+  if (!text || text.length > 65536 || Buffer.byteLength(text, 'utf8') > 65536) {
     throw new Error('Fayl matni noto‘g‘ri yoki ruxsat etilgan hajmdan katta.');
+  }
+  if (fs.existsSync(normalized) && fs.lstatSync(normalized).isSymbolicLink()) {
+    throw new Error('Symlink orqali fayl yozishga ruxsat yo‘q.');
   }
   fs.mkdirSync(path.posix.dirname(normalized), { recursive: true });
   fs.writeFileSync(normalized, text, 'utf8');

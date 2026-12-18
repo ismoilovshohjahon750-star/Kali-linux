@@ -100,7 +100,7 @@ export function resolveHostPath(winPath?: string): { winPath: string; hostPath: 
   const normalized = normalizeWinPath(winPath);
   const rel = normalized.slice(3).replace(/\\/g, '/');
   const hostPath = path.resolve(DRIVE_ROOT, rel);
-  if (!hostPath.startsWith(DRIVE_ROOT)) {
+  if (hostPath !== DRIVE_ROOT && !hostPath.startsWith(DRIVE_ROOT + path.sep)) {
     throw new Error('Access denied: path escapes C:\\ sandbox');
   }
   return { winPath: normalized, hostPath };

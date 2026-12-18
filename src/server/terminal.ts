@@ -142,8 +142,12 @@ export async function executeWindowsCommand(
     if (redirMatch) {
       const body = redirMatch[1].replace(/^["']|["']$/g, '');
       const target = resolveArgPath(cwd, redirMatch[2]);
-      writeWinFile(target, body + '\n');
-      return { cwd, stdout: `Wrote ${target}\n`, stderr: '', exitCode: 0 };
+      try {
+        writeWinFile(target, body + '\n');
+        return { cwd, stdout: `Wrote ${target}\n`, stderr: '', exitCode: 0 };
+      } catch (err) {
+        return { cwd, stdout: '', stderr: `${(err as Error).message}\n`, exitCode: 1 };
+      }
     }
     return { cwd, stdout: `${rest.replace(/^["']|["']$/g, '')}\n`, stderr: '', exitCode: 0 };
   }
@@ -231,7 +235,8 @@ export async function executeWindowsCommand(
   if (allowedRealCommands.has(cmd)) {
     const { hostPath } = resolveHostPath(cwd);
     const driveRoot = getDriveRootPath();
-    const safeCwd = hostPath.startsWith(driveRoot) ? hostPath : driveRoot;
+    const safeCwd =
+      hostPath === driveRoot || hostPath.startsWith(driveRoot + path.sep) ? hostPath : driveRoot;
     const translatedCommand = raw.replace(/[a-zA-Z]:\\[^\s"']+/g, (winToken) => {
       try {
         return JSON.stringify(resolveHostPath(winToken).hostPath);

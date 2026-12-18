@@ -371,6 +371,13 @@ export function checkUnlockRateLimit(
 }
 
 export function recordUnlockFailure(clientKey: string, now = Date.now()): void {
+  if (failedAttempts.size > 500) {
+    for (const [k, v] of failedAttempts) {
+      if (now >= v.resetAt) {
+        failedAttempts.delete(k);
+      }
+    }
+  }
   const key = clientKey || 'unknown';
   const existing = failedAttempts.get(key);
   if (!existing || now >= existing.resetAt) {

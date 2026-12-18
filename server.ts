@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -87,6 +88,7 @@ function getClientKey(req: express.Request): string {
 }
 
 const PUBLIC_API_PATHS = new Set<string>([
+  '/api/health',
   '/api/auth/login',
   '/api/auth/google',
   '/api/auth/me',
@@ -100,7 +102,12 @@ const PUBLIC_API_PATHS = new Set<string>([
 async function startServer() {
   ensureDriveSeeded();
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
   // Cache headers for API security
   app.use((req, res, next) => {
@@ -629,6 +636,26 @@ async function startServer() {
     try {
       const msg = (req.body || {}) as { type?: string; [k: string]: unknown };
       switch (msg.type) {
+        case 'user:linux_move':
+          await realLinuxDesktop.moveMouse(Number(msg.x ?? 0), Number(msg.y ?? 0));
+          break;
+        case 'user:linux_mouse_button':
+          await realLinuxDesktop.mouseButton(
+            msg.action === 'up' ? 'up' : 'down',
+            Number(msg.x ?? 0),
+            Number(msg.y ?? 0),
+            msg.button === 'right' || msg.button === 'middle' ? msg.button : 'left',
+          );
+          break;
+        case 'user:linux_drag':
+          await realLinuxDesktop.drag(
+            Number(msg.fromX ?? 0),
+            Number(msg.fromY ?? 0),
+            Number(msg.toX ?? 0),
+            Number(msg.toY ?? 0),
+            msg.button === 'right' || msg.button === 'middle' ? msg.button : 'left',
+          );
+          break;
         case 'user:linux_click':
           await realLinuxDesktop.click(
             Number(msg.x ?? 0),
@@ -644,10 +671,10 @@ async function startServer() {
           );
           break;
         case 'user:linux_type':
-          await realLinuxDesktop.typeText(String(msg.text ?? ''), Boolean(msg.enter));
+          await realLinuxDesktop.typeText(String(msg.text ?? '').slice(0, 16384), Boolean(msg.enter));
           break;
         case 'user:linux_key':
-          await realLinuxDesktop.pressKey(String(msg.key ?? 'Return'));
+          await realLinuxDesktop.pressKey(String(msg.key ?? 'Return').slice(0, 64));
           break;
         case 'user:real_click':
           if (realWin10Bridge.getStatus().connected) {
@@ -875,8 +902,11 @@ async function startServer() {
       const state = desktopStore.getState();
       if (state.authEnabled) {
         const parsed = new URL(request.url || '/', 'http://localhost');
-        const token = parsed.searchParams.get('token');
-        if (token !== desktopStore.getAuthToken()) {
+        const token = String(parsed.searchParams.get('token') || '');
+        const expected = desktopStore.getAuthToken();
+        const a = Buffer.from(token, 'utf8');
+        const b = Buffer.from(expected, 'utf8');
+        if (a.length !== b.length || !timingSafeEqual(a, b)) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
@@ -1160,6 +1190,23 @@ async function startServer() {
             case 'user:linux_move':
               await realLinuxDesktop.moveMouse(Number(msg.x ?? 0), Number(msg.y ?? 0));
               break;
+            case 'user:linux_mouse_button':
+              await realLinuxDesktop.mouseButton(
+                msg.action === 'up' ? 'up' : 'down',
+                Number(msg.x ?? 0),
+                Number(msg.y ?? 0),
+                msg.button === 'right' || msg.button === 'middle' ? msg.button : 'left',
+              );
+              break;
+            case 'user:linux_drag':
+              await realLinuxDesktop.drag(
+                Number(msg.fromX ?? 0),
+                Number(msg.fromY ?? 0),
+                Number(msg.toX ?? 0),
+                Number(msg.toY ?? 0),
+                msg.button === 'right' || msg.button === 'middle' ? msg.button : 'left',
+              );
+              break;
             case 'user:linux_click':
               await realLinuxDesktop.click(
                 Number(msg.x ?? 0),
@@ -1175,10 +1222,10 @@ async function startServer() {
               );
               break;
             case 'user:linux_type':
-              await realLinuxDesktop.typeText(String(msg.text ?? ''), Boolean(msg.enter));
+              await realLinuxDesktop.typeText(String(msg.text ?? '').slice(0, 16384), Boolean(msg.enter));
               break;
             case 'user:linux_key':
-              await realLinuxDesktop.pressKey(String(msg.key ?? 'Return'));
+              await realLinuxDesktop.pressKey(String(msg.key ?? 'Return').slice(0, 64));
               break;
             case 'user:linux_open_app':
               await realLinuxDesktop.openApp(

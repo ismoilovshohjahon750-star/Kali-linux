@@ -3,7 +3,7 @@ services:
     name: kali-linux-cloud-vm
     runtime: docker
     plan: starter
-    healthCheckPath: /api/auth/me
+    healthCheckPath: /api/health
     disk:
       name: vm-persistent-disk
       mountPath: /var/data

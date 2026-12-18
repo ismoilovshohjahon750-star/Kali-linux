@@ -107,6 +107,8 @@ export function RealWin10View({
     boxSize.height,
     keyboardFocused,
     prevPortraitRef.current,
+    screenW,
+    screenH,
   );
   prevPortraitRef.current = isPortrait;
 

@@ -85,6 +85,8 @@ class RealLinuxDesktopManager {
   private ffmpegProc: ChildProcess | null = null;
   private viewerCount = 0;
   private ffmpegIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private ffmpegRespawnTimer: ReturnType<typeof setTimeout> | null = null;
+  private bootTimers: Array<ReturnType<typeof setTimeout>> = [];
   private frameTimes: number[] = [];
   private lastBroadcastJpeg: Buffer | null = null;
   private lastBroadcastAt = 0;
@@ -415,14 +417,15 @@ class RealLinuxDesktopManager {
     const updateProgress = async () => {
       if (this.hasIsoOnDisk(osId)) {
         const shouldAutoBoot = this.isoDownloadAutoBoot;
+        const liveIso = this.readLiveIsoProgress(osId);
         this.clearIsoDownloadWatcher();
         this.status = {
           ...this.status,
           isoReady: true,
           isoDownloading: false,
           isoDownloadPercent: 100,
-          isoDownloadedBytes: preset.expectedBytes,
-          isoTotalBytes: preset.expectedBytes,
+          isoDownloadedBytes: liveIso.downloadedBytes,
+          isoTotalBytes: liveIso.totalBytes,
           isoDownloadSpeedBps: 0,
           stageText: shouldAutoBoot
             ? `${preset.name} ISO tayyor (100%) — ishga tushirilmoqda...`
@@ -867,10 +870,10 @@ class RealLinuxDesktopManager {
     }
     if (!this.qemuWindowId) return;
     try {
-      await execFileAsync('xdotool', ['windowactivate', '--sync', this.qemuWindowId], { env });
+      await execFileAsync('xdotool', ['windowfocus', this.qemuWindowId], { env });
     } catch {
       try {
-        await execFileAsync('xdotool', ['windowfocus', this.qemuWindowId], { env });
+        await execFileAsync('xdotool', ['windowactivate', this.qemuWindowId], { env });
       } catch {
         // ignore if window already focused or closed
       }
@@ -965,6 +968,8 @@ class RealLinuxDesktopManager {
         this.latestFrame = null;
         this.lastBroadcastJpeg = null;
         this.qemuWindowId = null;
+        this.frameTimes = [];
+        this.lastCapturedAt = 0;
 
         const isoPath = getActiveIsoPath(activeOsId);
         const diskPath = getActiveDiskPath(activeOsId);
@@ -994,6 +999,10 @@ class RealLinuxDesktopManager {
         this.emitStatus();
 
         await ensureQemuInstalled();
+        if (this.intentionalStop) {
+          this.cleanupAllProcesses();
+          return this.getStatus();
+        }
 
         const diskCfg = getConfiguredDiskUrl();
         const usePreinstalledDisk =
@@ -1120,6 +1129,10 @@ class RealLinuxDesktopManager {
         if (!xReady) {
           throw new Error('Xvfb :99 displey ulanishiga javob bermadi.');
         }
+        if (this.intentionalStop) {
+          this.cleanupAllProcesses();
+          return this.getStatus();
+        }
 
         const baseEnv = this.env();
         await execFileAsync('xsetroot', ['-solid', ROOT_BG_HEX, '-cursor_name', 'left_ptr'], {
@@ -1208,6 +1221,10 @@ class RealLinuxDesktopManager {
         let lastErrorDetail = 'kod: 1';
 
         for (let attemptIdx = 0; attemptIdx < profiles.length; attemptIdx++) {
+          if (this.intentionalStop) {
+            this.cleanupAllProcesses();
+            return this.getStatus();
+          }
           const profile = profiles[attemptIdx];
           const qemuEnv = this.env(profile.extraEnv);
           let qemuEarlyExit: number | null = null;
@@ -1325,6 +1342,10 @@ class RealLinuxDesktopManager {
         if (!launchedProc) {
           throw new Error(`QEMU ishga tushishda to‘xtab qoldi (${lastErrorDetail}).`);
         }
+        if (this.intentionalStop) {
+          this.cleanupAllProcesses();
+          return this.getStatus();
+        }
 
         if (this.viewerCount > 0) {
           this.startFfmpegGrabber();
@@ -1355,21 +1376,26 @@ class RealLinuxDesktopManager {
         const shouldPressBootEnter =
           !usePreinstalledDisk &&
           (bootFlag === 'once=d' || !isPreinstalledDiskReady(diskSizeBytes));
+        this.clearBootTimers();
         if (shouldPressBootEnter) {
           for (const delay of [3500, 6500]) {
-            setTimeout(() => {
-              if (this.status.running) {
+            const t = setTimeout(() => {
+              if (this.status.running && !this.intentionalStop) {
                 void this.pressKey('Return').catch(() => {});
               }
-            }, delay).unref?.();
+            }, delay);
+            t.unref?.();
+            this.bootTimers.push(t);
           }
         }
         for (const refreshDelay of [1200, 8000, 20000]) {
-          setTimeout(() => {
-            if (this.status.running) {
+          const t = setTimeout(() => {
+            if (this.status.running && !this.intentionalStop) {
               void this.captureScreenshotFrame(true).catch(() => {});
             }
-          }, refreshDelay).unref?.();
+          }, refreshDelay);
+          t.unref?.();
+          this.bootTimers.push(t);
         }
 
         return this.getStatus();
@@ -1476,28 +1502,97 @@ class RealLinuxDesktopManager {
     ff.on('exit', () => {
       if (this.status.running && this.ffmpegProc === ff) {
         this.ffmpegProc = null;
-        if (this.viewerCount > 0) {
-          setTimeout(() => {
-            if (this.status.running && this.viewerCount > 0 && !this.ffmpegProc) {
+        if (this.viewerCount > 0 && !this.intentionalStop) {
+          if (this.ffmpegRespawnTimer) {
+            clearTimeout(this.ffmpegRespawnTimer);
+          }
+          this.ffmpegRespawnTimer = setTimeout(() => {
+            this.ffmpegRespawnTimer = null;
+            if (this.status.running && this.viewerCount > 0 && !this.ffmpegProc && !this.intentionalStop) {
               this.startFfmpegGrabber();
             }
           }, 1000);
+          this.ffmpegRespawnTimer.unref?.();
         }
       }
     });
+  }
+
+  private clampCoord(val: number, max: number): number {
+    return Number.isFinite(val) ? Math.max(0, Math.min(max, Math.round(val))) : 0;
   }
 
   async moveMouse(x: number, y: number): Promise<string> {
     if (!this.status.running) return 'VM is not running';
     return this.enqueueInput(async () => {
       if (!this.status.running) return 'VM is not running';
-      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-      await execFileAsync('xdotool', ['mousemove', '--sync', String(cx), String(cy)], {
+      const cx = this.clampCoord(x, SCREEN_W - 1);
+      const cy = this.clampCoord(y, SCREEN_H - 1);
+      await execFileAsync('xdotool', ['mousemove', String(cx), String(cy)], {
         env: this.env(),
       });
       void this.pushLiveFrame(40);
       return `Moved cursor to (${cx}, ${cy})`;
+    });
+  }
+
+  async mouseButton(
+    action: 'down' | 'up',
+    x: number,
+    y: number,
+    button: 'left' | 'right' | 'middle' = 'left',
+  ): Promise<string> {
+    if (!this.status.running) return 'VM is not running';
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const cx = this.clampCoord(x, SCREEN_W - 1);
+      const cy = this.clampCoord(y, SCREEN_H - 1);
+      const btnNum = button === 'right' ? '3' : button === 'middle' ? '2' : '1';
+      await this.focusQemuWindow();
+      await execFileAsync('xdotool', ['mousemove', String(cx), String(cy)], {
+        env: this.env(),
+      });
+      const subCmd = action === 'down' ? 'mousedown' : 'mouseup';
+      await execFileAsync('xdotool', [subCmd, btnNum], { env: this.env() });
+      void this.pushLiveFrame(60);
+      return `Mouse ${button} ${action} at (${cx}, ${cy})`;
+    });
+  }
+
+  async drag(
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number,
+    button: 'left' | 'right' | 'middle' = 'left',
+  ): Promise<string> {
+    if (!this.status.running) return 'VM is not running';
+    return this.enqueueInput(async () => {
+      if (!this.status.running) return 'VM is not running';
+      const x1 = this.clampCoord(fromX, SCREEN_W - 1);
+      const y1 = this.clampCoord(fromY, SCREEN_H - 1);
+      const x2 = this.clampCoord(toX, SCREEN_W - 1);
+      const y2 = this.clampCoord(toY, SCREEN_H - 1);
+      const btnNum = button === 'right' ? '3' : button === 'middle' ? '2' : '1';
+      await this.focusQemuWindow();
+      await execFileAsync(
+        'xdotool',
+        [
+          'mousemove',
+          String(x1),
+          String(y1),
+          'mousedown',
+          btnNum,
+          'mousemove',
+          String(x2),
+          String(y2),
+          'mouseup',
+          btnNum,
+        ],
+        { env: this.env() },
+      );
+      void this.pushLiveFrame(80);
+      return `Dragged ${button} from (${x1}, ${y1}) to (${x2}, ${y2})`;
     });
   }
 
@@ -1509,8 +1604,8 @@ class RealLinuxDesktopManager {
     if (!this.status.running) return 'VM is not running';
     return this.enqueueInput(async () => {
       if (!this.status.running) return 'VM is not running';
-      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
+      const cx = this.clampCoord(x, SCREEN_W - 1);
+      const cy = this.clampCoord(y, SCREEN_H - 1);
       await this.focusQemuWindow();
       await execFileAsync('xdotool', ['mousemove', String(cx), String(cy)], { env: this.env() });
       await new Promise((r) => setTimeout(r, 30));
@@ -1532,9 +1627,9 @@ class RealLinuxDesktopManager {
     if (!this.status.running) return;
     await this.enqueueInput(async () => {
       if (!this.status.running) return;
-      const cx = Math.max(0, Math.min(SCREEN_W - 1, Math.round(x)));
-      const cy = Math.max(0, Math.min(SCREEN_H - 1, Math.round(y)));
-      const btn = deltaY > 0 ? '5' : '4';
+      const cx = this.clampCoord(x, SCREEN_W - 1);
+      const cy = this.clampCoord(y, SCREEN_H - 1);
+      const btn = Number.isFinite(deltaY) && deltaY > 0 ? '5' : '4';
       await this.focusQemuWindow();
       await execFileAsync('xdotool', ['mousemove', String(cx), String(cy), 'click', btn], {
         env: this.env(),
@@ -1545,15 +1640,20 @@ class RealLinuxDesktopManager {
 
   private async fallbackXdotoolTypeText(text: string, enter: boolean): Promise<void> {
     await this.focusQemuWindow();
+    const widArgs = this.qemuWindowId ? ['--window', this.qemuWindowId] : [];
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].length > 0) {
-        await execFileAsync('xdotool', ['type', '--clearmodifiers', '--delay', '15', '--', lines[i]], {
-          env: this.env(),
-        });
+        await execFileAsync(
+          'xdotool',
+          ['type', ...widArgs, '--clearmodifiers', '--delay', '28', '--', lines[i]],
+          { env: this.env() },
+        );
       }
       if (i < lines.length - 1 || enter) {
-        await execFileAsync('xdotool', ['key', 'Return'], { env: this.env() });
+        await execFileAsync('xdotool', ['key', ...widArgs, '--clearmodifiers', 'Return'], {
+          env: this.env(),
+        });
       }
     }
   }
@@ -1584,14 +1684,14 @@ class RealLinuxDesktopManager {
         const chord = charToQmpKeyChord(ch);
         if (chord) {
           await flushFallbackChunk();
-          const ok = await this.sendQmpKeyChord(chord, 16);
+          const ok = await this.sendQmpKeyChord(chord, 28);
           if (!ok) {
             await this.fallbackXdotoolTypeText(normalized.slice(i), enter);
             void this.pushLiveFrame(60);
             return `Typed ${text.length} chars (QMP→X11 fallback) into ${this.status.osName}`;
           }
           if (i < normalized.length - 1 || enter) {
-            await new Promise((r) => setTimeout(r, 12));
+            await new Promise((r) => setTimeout(r, 22));
           }
         } else {
           fallbackChunk += ch;
@@ -1600,10 +1700,13 @@ class RealLinuxDesktopManager {
       await flushFallbackChunk();
 
       if (enter) {
-        const ok = await this.sendQmpKeyChord(['ret'], 20);
+        const ok = await this.sendQmpKeyChord(['ret'], 30);
         if (!ok) {
           await this.focusQemuWindow();
-          await execFileAsync('xdotool', ['key', 'Return'], { env: this.env() });
+          const widArgs = this.qemuWindowId ? ['--window', this.qemuWindowId] : [];
+          await execFileAsync('xdotool', ['key', ...widArgs, '--clearmodifiers', 'Return'], {
+            env: this.env(),
+          });
         }
       }
 
@@ -1676,7 +1779,10 @@ class RealLinuxDesktopManager {
           mapped = /^f\d{1,2}$/i.test(raw) ? raw.toUpperCase() : raw;
         }
       }
-      await execFileAsync('xdotool', ['key', mapped], { env: this.env() });
+      const widArgs = this.qemuWindowId ? ['--window', this.qemuWindowId] : [];
+      await execFileAsync('xdotool', ['key', ...widArgs, '--clearmodifiers', mapped], {
+        env: this.env(),
+      });
       void this.pushLiveFrame(60);
       return `Pressed X11 key ${mapped}`;
     });
@@ -1733,10 +1839,21 @@ class RealLinuxDesktopManager {
     return this.startIsoInstallAndBoot({ forceIsoBoot, resetDisk, osId });
   }
 
+  private clearBootTimers(): void {
+    for (const timer of this.bootTimers) {
+      clearTimeout(timer);
+    }
+    this.bootTimers = [];
+  }
+
   private cleanupStreamingProcesses(): void {
     if (this.ffmpegIdleTimer) {
       clearTimeout(this.ffmpegIdleTimer);
       this.ffmpegIdleTimer = null;
+    }
+    if (this.ffmpegRespawnTimer) {
+      clearTimeout(this.ffmpegRespawnTimer);
+      this.ffmpegRespawnTimer = null;
     }
     const ff = this.ffmpegProc;
     this.ffmpegProc = null;
@@ -1752,6 +1869,7 @@ class RealLinuxDesktopManager {
   }
 
   private cleanupAllProcesses(): void {
+    this.clearBootTimers();
     this.closeQmpSocket(true);
     this.clearWindowFitWatchdog();
     this.cleanupStreamingProcesses();
@@ -1775,6 +1893,8 @@ class RealLinuxDesktopManager {
   shutdown(): LinuxDesktopStatus {
     this.intentionalStop = true;
     this.clearIsoDownloadWatcher();
+    this.frameTimes = [];
+    this.lastCapturedAt = 0;
     this.status = this.buildBaseStatus();
     this.cleanupAllProcesses();
     this.latestFrame = null;

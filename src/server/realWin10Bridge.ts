@@ -108,6 +108,8 @@ class RealWin10Bridge {
       try {
         const msg = JSON.parse(String(raw)) as Record<string, unknown>;
         if (msg.type === 'agent:hello') {
+          const rawW = Number(msg.screenWidth);
+          const rawH = Number(msg.screenHeight);
           this.status = {
             ...this.status,
             connected: true,
@@ -115,8 +117,8 @@ class RealWin10Bridge {
             hostname: String(msg.hostname || 'WIN10-PRO'),
             osVersion: String(msg.osVersion || 'Microsoft Windows 10 Pro'),
             username: String(msg.username || 'User'),
-            screenWidth: Number(msg.screenWidth || 1920),
-            screenHeight: Number(msg.screenHeight || 1080),
+            screenWidth: Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : 1920,
+            screenHeight: Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : 1080,
           };
           this.emitStatus();
         } else if (msg.type === 'agent:frame') {
@@ -132,10 +134,14 @@ class RealWin10Bridge {
                 : this.status.desktopName ?? null;
           const lockChanged = locked !== Boolean(this.status.locked) || desktopName !== (this.status.desktopName ?? null);
           const wasReconnecting = Boolean(this.status.reconnecting);
-          const width = Number(msg.width || this.status.screenWidth);
-          const height = Number(msg.height || this.status.screenHeight);
-          const screenWidth = Number(msg.screenWidth || this.status.screenWidth || width);
-          const screenHeight = Number(msg.screenHeight || this.status.screenHeight || height);
+          const rawW = Number(msg.width);
+          const rawH = Number(msg.height);
+          const width = Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : this.status.screenWidth || 1920;
+          const height = Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : this.status.screenHeight || 1080;
+          const rawSW = Number(msg.screenWidth);
+          const rawSH = Number(msg.screenHeight);
+          const screenWidth = Number.isFinite(rawSW) && rawSW > 0 ? Math.round(rawSW) : this.status.screenWidth || width;
+          const screenHeight = Number.isFinite(rawSH) && rawSH > 0 ? Math.round(rawSH) : this.status.screenHeight || height;
           const frame: RealAgentFrame = {
             mimeType: String(msg.mimeType || 'image/jpeg'),
             width,
@@ -212,7 +218,6 @@ class RealWin10Bridge {
     this.clearGraceTimer();
     const socket = this.agentSocket;
     const hadAgent = Boolean(socket || this.status.connected || this.status.reconnecting);
-    let agentStoppedSelf = false;
 
     if (socket && socket.readyState === 1 /* WebSocket.OPEN */) {
       const requestId = `disconnect-${Date.now().toString(36)}`;
@@ -224,7 +229,6 @@ class RealWin10Bridge {
         this.pending.set(requestId, {
           resolve: () => {
             clearTimeout(timer);
-            agentStoppedSelf = true;
             resolve();
           },
           reject: () => {

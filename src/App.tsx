@@ -163,7 +163,7 @@ export default function App() {
         status?: LinuxDesktopStatus;
         frame?: RealAgentFrame | null;
       } | null) => {
-        if (!data) return;
+        if (!data || !getSiteAuthToken()) return;
         if (data.status) {
           setLinuxStatus(data.status);
           if (!data.status.running && data.status.phase !== 'running') {
@@ -342,6 +342,7 @@ export default function App() {
         } catch {}
       }
       wsRef.current?.close();
+      wsRef.current = null;
     };
   }, [operator, syncLinuxFrame, handleStartKaliIso]);
 
@@ -437,6 +438,9 @@ export default function App() {
     }
     const actionType = String(payload.type || '');
     if (
+      actionType === 'user:linux_move' ||
+      actionType === 'user:linux_mouse_button' ||
+      actionType === 'user:linux_drag' ||
       actionType === 'user:linux_click' ||
       actionType === 'user:linux_scroll' ||
       actionType === 'user:linux_type' ||
@@ -540,6 +544,13 @@ export default function App() {
           starting={startingVm}
           allowRotate={true}
           onStart={() => void handleStartKaliIso(false)}
+          onMoveAt={(x, y) => sendWs({ type: 'user:linux_move', x, y })}
+          onMouseButton={(action, x, y, button) =>
+            sendWs({ type: 'user:linux_mouse_button', action, x, y, button })
+          }
+          onDrag={(fromX, fromY, toX, toY, button) =>
+            sendWs({ type: 'user:linux_drag', fromX, fromY, toX, toY, button })
+          }
           onClickAt={(x, y, button) => sendWs({ type: 'user:linux_click', x, y, button })}
           onScrollAt={(x, y, deltaY) => sendWs({ type: 'user:linux_scroll', x, y, deltaY })}
           onTypeText={(text, enter) => sendWs({ type: 'user:linux_type', text, enter })}

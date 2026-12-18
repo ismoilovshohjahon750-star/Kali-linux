@@ -181,14 +181,24 @@ export function parseNeonHttpEndpoint(connectionString: string): {
       return null;
     }
     const host = parsed.hostname.toLowerCase();
-    if (
-      !host ||
-      host === 'localhost' ||
+    const isPrivateIpv4 =
       host.startsWith('127.') ||
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      host.endsWith('.internal')
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    const isPrivateIpv6 =
+      host === '::1' ||
+      host === '[::1]' ||
+      /^(\[)?(fc|fd|fe80:|::ffff:)/i.test(host);
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.internal') ||
+      host.endsWith('.local') ||
+      isPrivateIpv4 ||
+      isPrivateIpv6
     ) {
       return null;
     }
@@ -422,6 +432,7 @@ async function ensureSupabaseBucket(): Promise<void> {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ id: cfg.bucket, name: cfg.bucket, public: false }),
+    signal: AbortSignal.timeout(15000),
   }).catch(() => {});
 }
 
@@ -439,6 +450,7 @@ export async function listSupabaseFiles(ownerEmail: string): Promise<ExternalClo
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ prefix, limit: 50, offset: 0 }),
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!res.ok) {
@@ -450,8 +462,16 @@ export async function listSupabaseFiles(ownerEmail: string): Promise<ExternalClo
   const results: ExternalCloudFileItem[] = [];
 
   for (const entry of entries) {
-    if (!entry?.name || !entry.name.endsWith('.json')) continue;
-    const objectPath = `${prefix}/${entry.name}`;
+    if (
+      !entry?.name ||
+      !entry.name.endsWith('.json') ||
+      entry.name.includes('/') ||
+      entry.name.includes('\\') ||
+      entry.name.includes('..')
+    ) {
+      continue;
+    }
+    const objectPath = `${encodeURIComponent(prefix)}/${encodeURIComponent(entry.name)}`;
     try {
       const objRes = await fetch(
         `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.bucket)}/${objectPath}`,
@@ -460,6 +480,7 @@ export async function listSupabaseFiles(ownerEmail: string): Promise<ExternalClo
             Authorization: `Bearer ${cfg.serviceRoleKey}`,
             apikey: cfg.serviceRoleKey,
           },
+          signal: AbortSignal.timeout(15000),
         },
       );
       if (!objRes.ok) continue;
@@ -505,7 +526,8 @@ export async function saveSupabaseFile(
     updatedAt: new Date().toISOString(),
   };
 
-  const objectPath = `${ownerNamespace(ownerEmail)}/${id}.json`;
+  const ns = encodeURIComponent(ownerNamespace(ownerEmail));
+  const objectPath = `${ns}/${encodeURIComponent(`${id}.json`)}`;
   const res = await fetch(
     `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.bucket)}/${objectPath}`,
     {
@@ -517,6 +539,7 @@ export async function saveSupabaseFile(
         'x-upsert': 'true',
       },
       body: JSON.stringify(record),
+      signal: AbortSignal.timeout(15000),
     },
   );
   if (!res.ok) {
@@ -541,6 +564,7 @@ export async function deleteSupabaseFile(ownerEmail: string, fileId: string): Pr
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ prefixes: [objectPath] }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok && res.status !== 404) {
     throw new Error(`Supabase faylini o‘chirib bo‘lmadi (HTTP ${res.status}).`);
@@ -566,6 +590,7 @@ async function runNeonSql<T = Record<string, unknown>>(
       'Neon-Connection-String': cfg.connectionString,
     },
     body: JSON.stringify({ query: queryText, params }),
+    signal: AbortSignal.timeout(15000),
   });
 
   const payload = (await res.json().catch(() => null)) as {
