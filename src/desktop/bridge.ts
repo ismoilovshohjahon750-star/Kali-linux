@@ -1,3 +1,5 @@
+import type { LinuxVmOsId } from '../utils/qemuLaunchLogic.ts';
+
 export type ExecutionTarget = 'linux' | 'sandbox' | 'real-win10';
 
 export interface RealAgentStatus {
@@ -52,7 +54,7 @@ export interface LinuxDesktopStatus {
   preinstalledDiskMode?: boolean;
   vmRunning?: boolean;
   display: string;
-  osId?: 'kali';
+  osId?: LinuxVmOsId;
   osName: string;
   allocatedRamMb?: number;
   ramStoragePercent?: number;
@@ -123,7 +125,7 @@ export function shouldShowCenteredStartButton(
 
 export function createInitialLinuxStatus(
   isoReady = false,
-  osId: 'kali' = 'kali',
+  osId: LinuxVmOsId = 'alpine',
 ): LinuxDesktopStatus {
   return {
     available: true,
@@ -134,7 +136,7 @@ export function createInitialLinuxStatus(
     vmRunning: false,
     display: ':99',
     osId,
-    osName: 'Xubuntu 24.04 LTS',
+    osName: 'Tezkor Yengil Linux (Alpine 3.20)',
     ramStoragePercent: 60,
     screenWidth: 1280,
     screenHeight: 720,

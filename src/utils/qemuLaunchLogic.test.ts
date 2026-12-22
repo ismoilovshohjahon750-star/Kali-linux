@@ -25,17 +25,17 @@ import {
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
 
-test('normalizeLinuxOsId and isLinuxIsoComplete validate Kali Linux 2026.3 ISO exclusively', () => {
-  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['kali']);
-  assert.equal(normalizeLinuxOsId('kali'), 'kali');
-  assert.equal(normalizeLinuxOsId('antix'), 'kali');
-  assert.equal(normalizeLinuxOsId('tinycore'), 'kali');
-  assert.equal(normalizeLinuxOsId('unknown'), 'kali');
+test('normalizeLinuxOsId and isLinuxIsoComplete validate alpine and xubuntu presets', () => {
+  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['alpine', 'xubuntu', 'kali']);
+  assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
+  assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
+  assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
+  assert.equal(normalizeLinuxOsId('unknown'), 'alpine');
 
-  assert.equal(isLinuxIsoComplete(0, 'kali'), false);
-  assert.equal(isLinuxIsoComplete(400 * 1024 * 1024, 'kali'), false);
-  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.kali.minValidBytes - 1, 'kali'), false);
-  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.kali.expectedBytes, 'kali'), true);
+  assert.equal(isLinuxIsoComplete(0, 'xubuntu'), false);
+  assert.equal(isLinuxIsoComplete(400 * 1024 * 1024, 'xubuntu'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.xubuntu.minValidBytes - 1, 'xubuntu'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.xubuntu.expectedBytes, 'xubuntu'), true);
 });
 
 test('computePersistentRamAllocation allocates 60% of persistent storage to RAM and reserves 40% for disk', () => {

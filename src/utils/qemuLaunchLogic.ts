@@ -1,6 +1,6 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export type LinuxVmOsId = 'kali';
+export type LinuxVmOsId = 'alpine' | 'xubuntu' | 'kali';
 
 export interface LinuxVmOsPreset {
   id: LinuxVmOsId;
@@ -20,13 +20,31 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'kali';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'alpine';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
-  kali: {
-    id: 'kali',
-    name: 'Xubuntu 24.04 LTS',
+  alpine: {
+    id: 'alpine',
+    name: 'Tezkor Yengil Linux (Alpine 3.20)',
+    shortName: 'Alpine',
+    isoFileName: '',
+    diskFileName: 'alpine-disk.qcow2',
+    isoUrl: '',
+    expectedBytes: 188350464, // ~188 MB
+    minValidBytes: 40000000,
+    sizeLabel: '188 MB',
+    arch: 'x64',
+    diskSizeGb: 10,
+    minRamMb: 256,
+    maxRamMb: 2048,
+    windowTitle: 'Alpine Linux',
+    description:
+      'Tezkor yengil Linux muhiti (Alpine 3.20 Cloud) — 2 sekundda yuklanadi va darhol ishga tushadi',
+  },
+  xubuntu: {
+    id: 'xubuntu',
+    name: 'Xubuntu 24.04.5 LTS',
     shortName: 'Xubuntu',
     isoFileName: 'xubuntu-24.04.5-desktop-amd64.iso',
     diskFileName: 'xubuntu-disk.qcow2',
@@ -40,12 +58,33 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
     maxRamMb: 2048,
     windowTitle: 'Xubuntu',
     description:
-      'Xubuntu 24.04.5 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
+      'Xubuntu 24.04.5 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri o‘rnatish ISO',
+  },
+  kali: {
+    id: 'kali',
+    name: 'Xubuntu 24.04.5 LTS',
+    shortName: 'Xubuntu',
+    isoFileName: 'xubuntu-24.04.5-desktop-amd64.iso',
+    diskFileName: 'xubuntu-disk.qcow2',
+    isoUrl: 'https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.5-desktop-amd64.iso',
+    expectedBytes: 5211408384,
+    minValidBytes: 4800000000,
+    sizeLabel: '5.2 GB',
+    arch: 'x64',
+    diskSizeGb: 20,
+    minRamMb: 1024,
+    maxRamMb: 2048,
+    windowTitle: 'Xubuntu',
+    description:
+      'Xubuntu 24.04.5 LTS (XFCE yengil ish stoli muhiti)',
   },
 };
 
-export function normalizeLinuxOsId(_raw?: string | null): LinuxVmOsId {
-  return 'kali';
+export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
+  if (clean === 'alpine') return 'alpine';
+  return 'alpine';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {

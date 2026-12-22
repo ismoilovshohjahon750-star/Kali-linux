@@ -37,7 +37,7 @@ import {
   updatePersistentStorageConfig,
   type CloudStorageProviderId,
 } from './src/server/persistentStorage.ts';
-import { normalizeLinuxOsId } from './src/utils/qemuLaunchLogic.ts';
+import { normalizeLinuxOsId, type LinuxVmOsId } from './src/utils/qemuLaunchLogic.ts';
 import { realLinuxDesktop } from './src/server/realLinuxDesktop.ts';
 import { realWin10Bridge } from './src/server/realWin10Bridge.ts';
 import { renderDesktopPngBase64 } from './src/server/screenshot.ts';
@@ -516,7 +516,7 @@ async function startServer() {
   app.post('/api/storage/config', async (req, res) => {
     try {
       const patch: {
-        osId?: 'kali';
+        osId?: LinuxVmOsId;
         ramPercent?: number;
         activeCloudProvider?: CloudStorageProviderId;
       } = {};

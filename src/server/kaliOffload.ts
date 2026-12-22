@@ -313,6 +313,15 @@ export function getConfiguredDiskUrl(): ConfiguredDiskUrl {
     }
   }
 
+  const activeOs = getActiveOsId();
+  if (activeOs === 'alpine') {
+    return {
+      url: 'https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/cloud/nocloud_alpine-3.20.0-x86_64-bios-cloudinit-r0.qcow2',
+      source: 'env',
+      isGzip: false,
+    };
+  }
+
   return { url: '', source: 'none', isGzip: false };
 }
 
