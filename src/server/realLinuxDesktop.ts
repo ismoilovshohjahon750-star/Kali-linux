@@ -853,7 +853,8 @@ class RealLinuxDesktopManager {
 
   private async focusQemuWindow(): Promise<void> {
     const env = this.env();
-    if (!this.qemuWindowId && this.qemuProc?.pid) {
+    this.qemuWindowId = null;
+    if (this.qemuProc?.pid) {
       try {
         const { stdout } = await execFileAsync(
           'xdotool',
@@ -865,7 +866,22 @@ class RealLinuxDesktopManager {
           this.qemuWindowId = found;
         }
       } catch {
-        // ignore if window search fails
+        // ignore
+      }
+    }
+    if (!this.qemuWindowId) {
+      try {
+        const { stdout } = await execFileAsync(
+          'xdotool',
+          ['search', '--onlyvisible', '--name', 'Kali Linux'],
+          { env },
+        );
+        const found = stdout.trim().split(/\s+/).filter(Boolean).pop();
+        if (found) {
+          this.qemuWindowId = found;
+        }
+      } catch {
+        // ignore
       }
     }
     if (!this.qemuWindowId) return;
@@ -875,7 +891,7 @@ class RealLinuxDesktopManager {
       try {
         await execFileAsync('xdotool', ['windowactivate', this.qemuWindowId], { env });
       } catch {
-        // ignore if window already focused or closed
+        // ignore
       }
     }
   }
@@ -1640,20 +1656,44 @@ class RealLinuxDesktopManager {
 
   private async fallbackXdotoolTypeText(text: string, enter: boolean): Promise<void> {
     await this.focusQemuWindow();
-    const widArgs = this.qemuWindowId ? ['--window', this.qemuWindowId] : [];
     const lines = text.split(/\r?\n/);
+    const env = this.env();
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].length > 0) {
-        await execFileAsync(
-          'xdotool',
-          ['type', ...widArgs, '--clearmodifiers', '--delay', '28', '--', lines[i]],
-          { env: this.env() },
-        );
+        let sent = false;
+        if (this.qemuWindowId) {
+          try {
+            await execFileAsync(
+              'xdotool',
+              ['type', '--window', this.qemuWindowId, '--clearmodifiers', '--delay', '28', '--', lines[i]],
+              { env },
+            );
+            sent = true;
+          } catch {
+            this.qemuWindowId = null;
+          }
+        }
+        if (!sent) {
+          await execFileAsync(
+            'xdotool',
+            ['type', '--clearmodifiers', '--delay', '28', '--', lines[i]],
+            { env },
+          );
+        }
       }
       if (i < lines.length - 1 || enter) {
-        await execFileAsync('xdotool', ['key', ...widArgs, '--clearmodifiers', 'Return'], {
-          env: this.env(),
-        });
+        let keySent = false;
+        if (this.qemuWindowId) {
+          try {
+            await execFileAsync('xdotool', ['key', '--window', this.qemuWindowId, '--clearmodifiers', 'Return'], { env });
+            keySent = true;
+          } catch {
+            this.qemuWindowId = null;
+          }
+        }
+        if (!keySent) {
+          await execFileAsync('xdotool', ['key', '--clearmodifiers', 'Return'], { env });
+        }
       }
     }
   }
@@ -1779,10 +1819,19 @@ class RealLinuxDesktopManager {
           mapped = /^f\d{1,2}$/i.test(raw) ? raw.toUpperCase() : raw;
         }
       }
-      const widArgs = this.qemuWindowId ? ['--window', this.qemuWindowId] : [];
-      await execFileAsync('xdotool', ['key', ...widArgs, '--clearmodifiers', mapped], {
-        env: this.env(),
-      });
+      const env = this.env();
+      let keySent = false;
+      if (this.qemuWindowId) {
+        try {
+          await execFileAsync('xdotool', ['key', '--window', this.qemuWindowId, '--clearmodifiers', mapped], { env });
+          keySent = true;
+        } catch {
+          this.qemuWindowId = null;
+        }
+      }
+      if (!keySent) {
+        await execFileAsync('xdotool', ['key', '--clearmodifiers', mapped], { env });
+      }
       void this.pushLiveFrame(60);
       return `Pressed X11 key ${mapped}`;
     });

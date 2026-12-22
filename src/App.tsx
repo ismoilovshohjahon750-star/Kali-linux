@@ -322,6 +322,16 @@ export default function App() {
 
     connect();
 
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncLinuxFrame();
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          connect();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     const wsWatchdog = setInterval(() => {
       if (!active || document.visibilityState !== 'visible') return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
@@ -334,6 +344,7 @@ export default function App() {
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       clearInterval(wsWatchdog);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
