@@ -134,7 +134,7 @@ export function createInitialLinuxStatus(
     vmRunning: false,
     display: ':99',
     osId,
-    osName: 'Kali Linux 2026.3',
+    osName: 'Xubuntu 24.04 LTS',
     ramStoragePercent: 60,
     screenWidth: 1280,
     screenHeight: 720,

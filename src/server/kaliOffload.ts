@@ -13,6 +13,7 @@ import {
   WIN8_DISK_MIN_VALID_BYTES,
   buildResumableDiskDownloadScript,
   buildResumableIsoDownloadScript,
+  checkDiskSpaceForIso,
   computeContainerRamMb,
   getLinuxOsPreset,
   isLinuxIsoComplete,
@@ -22,9 +23,11 @@ import {
   type LinuxVmOsId,
   type LinuxVmOsPreset,
 } from '../utils/qemuLaunchLogic.ts';
+import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
 import {
   getPersistentStorageStatus,
   readPersistentStorageConfig,
+  readStorageSpaceMb,
   resolvePersistentVolumePaths,
   type PersistentStorageStatus,
 } from './persistentStorage.ts';
@@ -215,12 +218,12 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
   return candidates;
 }
 
-const VM_QEMU_REGEX = '^qemu-system-x86_64.*(kali-linux|kali-disk\\.qcow2)';
+const VM_QEMU_REGEX = '^qemu-system-x86_64.*(xubuntu|kali-linux|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
 const LEGACY_WIN8_QEMU_REGEX =
   '^qemu-system-x86_64.*(antiX|CorePlus|antix-disk\\.qcow2|tinycore-disk\\.qcow2|windows8\\.iso|win8-disk\\.qcow2)';
 
 /**
- * Removes all non-Kali ISO files (.iso, .iso.part, .iso.url) and legacy antiX/TinyCore/Win8
+ * Removes all non-active ISO files (.iso, .iso.part, .iso.url) and legacy antiX/TinyCore/Win8
  * virtual disk files from both the persistent volume and local /root directories.
  */
 export function purgeNonKaliIsoFiles(): number {
@@ -229,6 +232,7 @@ export function purgeNonKaliIsoFiles(): number {
     preset.isoFileName,
     `${preset.isoFileName}.part`,
     `${preset.isoFileName}.url`,
+    `${preset.isoFileName}.part.err`,
   ]);
   const paths = resolvePersistentVolumePaths();
   let removedCount = 0;
@@ -439,6 +443,19 @@ export async function stopIsoDownloadProcess(): Promise<void> {
   activeIsoDownloadPid = null;
   activeIsoDownloadOsId = null;
   await execFileAsync('pkill', ['-f', 'download-linux-iso\\.sh|\\.iso\\.part']).catch(() => {});
+}
+
+export function readIsoDownloadError(osOverride?: LinuxVmOsId): string {
+  const isoPath = getActiveIsoPath(osOverride);
+  const errPath = `${isoPath}.part.err`;
+  try {
+    if (fs.existsSync(errPath)) {
+      return fs.readFileSync(errPath, 'utf8').trim();
+    }
+  } catch {
+    // ignore read error
+  }
+  return '';
 }
 
 export async function isIsoDownloadActive(): Promise<boolean> {
@@ -693,6 +710,12 @@ export async function ensureQemuInstalled(): Promise<void> {
     return;
   }
 
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    throw new Error(
+      'QEMU virtualizator (qemu-system-x86_64) ushbu muhitda o‘rnatilmagan va root ruxsati yo‘q. Docker / Render muhitida ishga tushiring.',
+    );
+  }
+
   if (qemuInstallPromise) return qemuInstallPromise;
   qemuInstallPromise = (async () => {
     try {
@@ -810,12 +833,39 @@ export async function triggerKaliIsoDownloadBackground(
   const exists =
     fs.existsSync(isoPath) && isLinuxIsoComplete(fs.statSync(isoPath).size, preset.id);
   if (!exists && !isDownloading) {
+    let existingPartBytes = 0;
+    try {
+      if (fs.existsSync(tmpPath)) {
+        existingPartBytes = fs.statSync(tmpPath).size;
+      }
+    } catch {
+      existingPartBytes = 0;
+    }
+    const space = readStorageSpaceMb(paths.isoDir);
+    const diskCheck = checkDiskSpaceForIso(
+      space.freeStorageMb * 1024 * 1024,
+      existingPartBytes,
+      preset.expectedBytes,
+    );
+    if (!diskCheck.ok) {
+      throw new Error(
+        `${preset.name} ISO uchun diskda bo‘sh joy yetarli emas (bo‘sh: ${formatBytesCompact(diskCheck.freeBytes)}, kerak: ${formatBytesCompact(diskCheck.neededBytes)}).`,
+      );
+    }
+
+    const errPath = `${tmpPath}.err`;
+    try {
+      fs.rmSync(errPath, { force: true });
+    } catch {
+      // ignore
+    }
     fs.writeFileSync(urlMarkerPath, `${preset.isoUrl}\n`, 'utf8');
     const scriptBody = `#!/usr/bin/env bash\nset -u\n${buildResumableIsoDownloadScript(
       tmpPath,
       isoPath,
       preset.isoUrl,
       preset.minValidBytes,
+      errPath,
     )}\n`;
     fs.writeFileSync(meta.isoDownloadScriptPath, scriptBody, { mode: 0o755 });
     const logFd = fs.openSync(path.posix.join(paths.isoDir, 'download.log'), 'a');
@@ -850,11 +900,10 @@ export async function ensureKaliIsoDownloaded(
       fs.mkdirSync(paths.vmDir, { recursive: true });
       cleanTemplateDesktopShell();
 
-      // Remove every non-Kali ISO and legacy VM image so only Kali Linux remains
+      // Remove every non-active ISO and legacy VM image
       purgeNonKaliIsoFiles();
 
       await triggerKaliIsoDownloadBackground(preset.id);
-      await ensureQemuInstalled().catch(() => {});
       await ensureWin8DiskReady(preset.id).catch(() => {});
 
       return getKaliOffloadStatus();

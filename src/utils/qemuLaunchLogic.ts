@@ -37,7 +37,7 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
     arch: 'x64',
     diskSizeGb: 20,
     minRamMb: 1024,
-    maxRamMb: 4096,
+    maxRamMb: 2048,
     windowTitle: 'Xubuntu',
     description:
       'Xubuntu 24.04.5 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
@@ -254,33 +254,131 @@ export function shouldUseDiskBackedRam(availableRamMb: number): boolean {
 }
 
 /**
+ * Checks whether free disk space is sufficient to finish downloading an ISO while
+ * keeping a safety reserve for the virtual disk and temporary files.
+ */
+export function checkDiskSpaceForIso(
+  freeBytes: number,
+  existingPartBytes: number,
+  expectedBytes: number,
+  reserveBytes = 512 * 1024 * 1024,
+): { ok: boolean; neededBytes: number; freeBytes: number; shortfallBytes: number } {
+  const safeFree = Math.max(0, Math.floor(Number.isFinite(freeBytes) ? freeBytes : 0));
+  const safePart = Math.max(0, Math.floor(Number.isFinite(existingPartBytes) ? existingPartBytes : 0));
+  const safeExpected = Math.max(0, Math.floor(Number.isFinite(expectedBytes) ? expectedBytes : 0));
+  const safeReserve = Math.max(0, Math.floor(Number.isFinite(reserveBytes) ? reserveBytes : 0));
+  const remainingBytes = Math.max(0, safeExpected - safePart);
+  const neededBytes = remainingBytes + safeReserve;
+  const shortfallBytes = Math.max(0, neededBytes - safeFree);
+  return {
+    ok: shortfallBytes === 0,
+    neededBytes,
+    freeBytes: safeFree,
+    shortfallBytes,
+  };
+}
+
+/**
+ * Converts a raw curl / download error string from the .part.err file into a concise Uzbek message.
+ */
+export function parseIsoDownloadError(rawError?: string | null, osName = 'Xubuntu 24.04 LTS'): string {
+  const text = String(rawError || '').trim();
+  if (!text) {
+    return `${osName} ISO yuklab olish to‘xtab qoldi. Qayta boshlash tugmasini bosing.`;
+  }
+  const lower = text.toLowerCase();
+  if (lower.includes('no space left') || lower.includes('enospc') || lower.includes('exit=23')) {
+    return `${osName} ISO uchun diskda bo‘sh joy yetarli emas. Keraksiz fayllarni tozalang yoki disk hajmini oshiring.`;
+  }
+  if (lower.includes('404')) {
+    return `${osName} ISO fayli serverda topilmadi (HTTP 404). Havolani tekshiring.`;
+  }
+  if (lower.includes('403') || lower.includes('401')) {
+    return `${osName} ISO yuklab olishga server ruxsat bermadi (HTTP 403/401).`;
+  }
+  if (lower.includes('exit=6') || lower.includes('could not resolve host')) {
+    return `${osName} ISO serveriga ulanib bo‘lmadi (DNS xatoligi). Internet aloqasini tekshiring.`;
+  }
+  if (lower.includes('exit=7') || lower.includes('failed to connect')) {
+    return `${osName} ISO serveriga ulanish rad etildi yoki vaqt tugadi.`;
+  }
+  const cleanLine = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .pop() || text;
+  return `${osName} ISO yuklab olish xatoligi: ${cleanLine.slice(0, 180)}`;
+}
+
+/**
  * Builds a resilient shell download loop that auto-resumes dropped connections with curl -C -
- * and only moves .part -> final ISO once the file meets minValidBytes.
+ * while recording fatal HTTP / disk-full / network errors to ${partPath}.err instead of
+ * spinning forever, and only moves .part -> final ISO once the file meets minValidBytes.
  */
 export function buildResumableIsoDownloadScript(
   partPath: string,
   finalPath: string,
   url: string,
   minValidBytes = WIN8_ISO_MIN_VALID_BYTES,
+  errPath?: string,
 ): string {
   const esc = (s: string) => s.replace(/'/g, `'\\''`);
   const p = esc(partPath);
   const f = esc(finalPath);
   const u = esc(url);
+  const e = esc(errPath || `${partPath}.err`);
   return [
     `PART='${p}'`,
     `FINAL='${f}'`,
     `URL='${u}'`,
+    `ERR_FILE='${e}'`,
     `MIN_BYTES=${Math.floor(minValidBytes)}`,
-    'for attempt in $(seq 1 80); do',
-    '  curl --proto =http,https --proto-redir =http,https -fL -C - --retry 5 --retry-delay 2 --connect-timeout 30 --speed-time 60 --speed-limit 2048 -o "$PART" "$URL" || true',
+    'rm -f "$ERR_FILE"',
+    'if ! command -v curl >/dev/null 2>&1; then',
+    '  echo "curl topilmadi" > "$ERR_FILE"',
+    '  exit 1',
+    'fi',
+    'CONSEC_FATAL=0',
+    'CONSEC_NET=0',
+    'for attempt in $(seq 1 15); do',
+    '  CURL_ERR=$(mktemp /tmp/iso-curl-err.XXXXXX 2>/dev/null || echo "/tmp/iso-curl-err.$$")',
+    '  curl --proto =http,https --proto-redir =http,https -fSL -C - --retry 3 --retry-delay 2 --connect-timeout 25 --speed-time 45 --speed-limit 2048 -o "$PART" "$URL" 2>"$CURL_ERR"',
+    '  RC=$?',
+    '  LAST_ERR=$(tail -n 3 "$CURL_ERR" 2>/dev/null | tr "\\n" " " | cut -c1-220)',
+    '  rm -f "$CURL_ERR"',
     '  SIZE=$(stat -c%s "$PART" 2>/dev/null || echo 0)',
     '  if [ "$SIZE" -ge "$MIN_BYTES" ]; then',
+    '    rm -f "$ERR_FILE"',
     '    mv -f "$PART" "$FINAL"',
     '    exit 0',
     '  fi',
+    '  if [ "$RC" -eq 0 ]; then',
+    '    echo "Yuklangan fayl kutilganidan kichik (${SIZE} / ${MIN_BYTES} bayt)" > "$ERR_FILE"',
+    '    rm -f "$PART"',
+    '    exit 1',
+    '  fi',
+    '  if echo "$LAST_ERR" | grep -q "416"; then',
+    '    rm -f "$PART"',
+    '    sleep 2',
+    '    continue',
+    '  fi',
+    '  if [ "$RC" -eq 23 ] || echo "$LAST_ERR" | grep -qiE "no space left|permission denied|read-only file system"; then',
+    '    echo "exit=${RC} ${LAST_ERR}" > "$ERR_FILE"',
+    '    exit 1',
+    '  fi',
+    '  if [ "$RC" -eq 22 ] && echo "$LAST_ERR" | grep -qE "401|403|404|410"; then',
+    '    CONSEC_FATAL=$((CONSEC_FATAL + 1))',
+    '    echo "exit=${RC} ${LAST_ERR}" > "$ERR_FILE"',
+    '    if [ "$CONSEC_FATAL" -ge 2 ]; then exit 1; fi',
+    '    sleep 3',
+    '    continue',
+    '  fi',
+    '  CONSEC_NET=$((CONSEC_NET + 1))',
+    '  if [ -n "$LAST_ERR" ]; then echo "exit=${RC} ${LAST_ERR}" > "$ERR_FILE"; fi',
+    '  if [ "$CONSEC_NET" -ge 6 ] && [ "$SIZE" -le 0 ]; then exit 1; fi',
     '  sleep 4',
     'done',
+    'if [ ! -s "$ERR_FILE" ]; then echo "Qayta urinishlar limiti tugadi" > "$ERR_FILE"; fi',
     'exit 1',
   ].join('\n');
 }
@@ -395,7 +493,7 @@ export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048)
 }
 
 /**
- * Builds ordered QEMU launch profiles tuned for Kali Linux 2026.3 (64-bit)
+ * Builds ordered QEMU launch profiles tuned for Xubuntu 24.04 LTS (64-bit)
  * under QEMU TCG, using persistent storage-backed RAM (60% of persistent storage by default).
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
@@ -403,7 +501,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
   const useDiskBacked = Boolean(opts.forceDiskBackedRam) || shouldUseDiskBackedRam(opts.availableRamMb);
   const hasIso = Boolean(opts.isoPath && opts.isoPath.trim());
   const preferIde = opts.diskBus === 'ide';
-  const vmTitle = (opts.osName || 'Kali Linux').trim();
+  const vmTitle = (opts.osName || 'Xubuntu').trim();
 
   const configuredRam =
     typeof opts.allocatedRamMb === 'number' && Number.isFinite(opts.allocatedRamMb) && opts.allocatedRamMb >= 256
@@ -678,9 +776,9 @@ export function formatDiskDownloadStageText(partBytes: number, totalBytes = 0): 
   const safeTotal = Math.max(safePart + 1, Math.floor(totalBytes || LINUX_OS_PRESETS.kali.expectedBytes));
   const pct = Math.min(99, Math.max(1, Math.round((safePart / safeTotal) * 100)));
   if (safePart <= 0) {
-    return 'Tayyor Kali Linux diski yuklab olinmoqda (0%)...';
+    return 'Tayyor Xubuntu diski yuklab olinmoqda (0%)...';
   }
-  return `Tayyor Kali Linux diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
+  return `Tayyor Xubuntu diski yuklanmoqda: ${formatBytesCompact(safePart)} / ${formatBytesCompact(safeTotal)} (${pct}%)`;
 }
 
 /**

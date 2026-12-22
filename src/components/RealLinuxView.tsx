@@ -93,6 +93,7 @@ interface RealLinuxViewProps {
   onMicStateChange?: (enabled: boolean) => void;
   onMicAudio?: (base64Pcm: string) => void;
   onRetry?: () => void;
+  onRestart?: () => void;
 }
 
 const SPECIAL_KEY_MAP: Record<string, string> = {
@@ -143,6 +144,7 @@ export function RealLinuxView({
   onMicStateChange,
   onMicAudio,
   onRetry,
+  onRestart,
 }: RealLinuxViewProps) {
   const lastWheelAt = useRef(0);
   const lastMoveEmitAt = useRef(0);
@@ -1117,6 +1119,9 @@ export function RealLinuxView({
   const totalBytes = Math.max(1, status.isoTotalBytes || activePreset.expectedBytes);
   const speedLabel = formatDownloadSpeed(status.isoDownloadSpeedBps ?? 0);
   const showDownloadProgress = isInstalling || Boolean(status.isoDownloading);
+  const isWaitingForFirstFrame = status.running && !frame?.data && !status.error;
+  const showDownloadCard =
+    showDownloadProgress && !status.isoReady && progressPct !== null;
   const ramPct = status.ramStoragePercent ?? 60;
   const allocatedRamLabel = status.allocatedRamMb ? `${status.allocatedRamMb} MB RAM` : `${ramPct}% RAM`;
 
@@ -1527,9 +1532,27 @@ export function RealLinuxView({
             </p>
           </div>
 
-          {showDownloadProgress ? (
+          {isWaitingForFirstFrame ? (
+            <div className="w-full max-w-sm space-y-4" role="status" aria-live="polite">
+              <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
+                <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
+                <span>{activePreset.shortName} ekrani ulanmoqda...</span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Virtual mashina ishlayapti, birinchi kadr kutilmoqda. Agar ekran uzoq ko‘rinmasa, qayta boshlang.
+              </p>
+              <button
+                type="button"
+                onClick={onRestart || onRetry || onStart}
+                className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-100 font-medium text-xs transition-colors duration-150 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>Qayta yuklash</span>
+              </button>
+            </div>
+          ) : showDownloadProgress ? (
             <div className="w-full max-w-sm space-y-3.5" role="status" aria-live="polite">
-              {progressPct !== null && (
+              {showDownloadCard && progressPct !== null && (
                 <div className="rounded-2xl bg-white/[0.04] border border-sky-400/25 px-4 py-3.5 space-y-2.5 text-left">
                   <div className="flex items-baseline justify-between gap-3">
                     <span className="inline-flex items-center gap-2 text-xs font-medium text-sky-200">
@@ -1540,9 +1563,7 @@ export function RealLinuxView({
                       <span>
                         {status.preinstalledDiskMode
                           ? 'Tayyor disk yuklanmoqda'
-                          : progressPct >= 100
-                            ? 'ISO yuklandi — ishga tushirilmoqda'
-                            : 'ISO fayli yuklanmoqda'}
+                          : 'ISO fayli yuklanmoqda'}
                       </span>
                     </span>
                     <span className="text-2xl font-bold font-mono-tabular text-sky-300 leading-none">
@@ -1577,12 +1598,12 @@ export function RealLinuxView({
                 </div>
               )}
 
-              {progressPct === null && (
+              {!showDownloadCard && (
                 <div className="inline-flex items-center justify-center gap-2 text-sm font-medium text-sky-200">
                   <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" strokeWidth={1.75} />
                   <span>
                     {status.preinstalledDiskMode
-                      ? 'Tayyor disk yuklanmoqda...'
+                      ? 'Tayyor disk ishga tushirilmoqda...'
                       : `${activePreset.shortName} ishga tushirilmoqda...`}
                   </span>
                 </div>

@@ -28,6 +28,7 @@ import {
   isIsoDownloadActive,
   isPreinstalledDiskOnDisk,
   readDiskDownloadProgress,
+  readIsoDownloadError,
   readMemInfoMb,
   resetWin8DiskForReinstall,
   triggerKaliIsoDownloadBackground,
@@ -42,6 +43,7 @@ import {
   formatIsoDownloadStageText,
   isLinuxIsoComplete,
   isPreinstalledDiskReady,
+  parseIsoDownloadError,
   type LinuxVmOsId,
 } from '../utils/qemuLaunchLogic.ts';
 import {
@@ -481,18 +483,48 @@ class RealLinuxDesktopManager {
           }
           return;
         }
-        if (autoResumeCount < 5) {
+        const errMarker = readIsoDownloadError(osId);
+        if (errMarker) {
+          this.clearIsoDownloadWatcher();
+          this.status = {
+            ...this.buildBaseStatus(osId),
+            phase: 'error',
+            running: false,
+            isoDownloading: false,
+            stageText: null,
+            error: parseIsoDownloadError(errMarker, preset.name),
+          };
+          this.emitStatus();
+          return;
+        }
+        if (autoResumeCount < 3) {
           autoResumeCount += 1;
           console.warn(
-            `[Linux VM] ${preset.name} ISO yuklash qayta davom ettirilmoqda (${autoResumeCount}/5)...`,
+            `[Linux VM] ${preset.name} ISO yuklash qayta davom ettirilmoqda (${autoResumeCount}/3)...`,
           );
-          await triggerKaliIsoDownloadBackground(osId).catch(() => {});
+          try {
+            await triggerKaliIsoDownloadBackground(osId);
+          } catch (resumeErr) {
+            this.clearIsoDownloadWatcher();
+            this.status = {
+              ...this.buildBaseStatus(osId),
+              phase: 'error',
+              running: false,
+              isoDownloading: false,
+              stageText: null,
+              error: (resumeErr as Error).message,
+            };
+            this.emitStatus();
+          }
           return;
         }
         this.clearIsoDownloadWatcher();
         this.status = {
           ...this.buildBaseStatus(osId),
           phase: 'error',
+          running: false,
+          isoDownloading: false,
+          stageText: null,
           error: `${preset.name} ISO yuklab olish to‘xtab qoldi. Qayta boshlash tugmasini bosing.`,
         };
         this.emitStatus();
@@ -638,6 +670,18 @@ class RealLinuxDesktopManager {
   async checkInstalled(): Promise<boolean> {
     if (await this.hasMinimalDisplayBinaries()) {
       return true;
+    }
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      this.status = {
+        ...this.status,
+        phase: 'error',
+        running: false,
+        stageText: null,
+        error:
+          'Xvfb / xdotool / scrot dasturlari ushbu muhitda o‘rnatilmagan va root ruxsati yo‘q. Docker / Render muhitida ishga tushiring.',
+      };
+      this.emitStatus();
+      return false;
     }
     if (this.installCorePromise) return this.installCorePromise;
 
@@ -870,10 +914,11 @@ class RealLinuxDesktopManager {
       }
     }
     if (!this.qemuWindowId) {
+      const targetTitle = getActiveOsPreset().windowTitle;
       try {
         const { stdout } = await execFileAsync(
           'xdotool',
-          ['search', '--onlyvisible', '--name', 'Kali Linux'],
+          ['search', '--onlyvisible', '--name', targetTitle],
           { env },
         );
         const found = stdout.trim().split(/\s+/).filter(Boolean).pop();
@@ -1066,7 +1111,7 @@ class RealLinuxDesktopManager {
           };
           this.emitStatus();
 
-          await ensureKaliIsoDownloaded(activeOsId).catch(() => {});
+          await ensureKaliIsoDownloaded(activeOsId);
           if (!this.hasIsoOnDisk(activeOsId)) {
             const partPath = `${isoPath}.part`;
             let partBytes = 0;
@@ -1404,7 +1449,7 @@ class RealLinuxDesktopManager {
             this.bootTimers.push(t);
           }
         }
-        for (const refreshDelay of [1200, 8000, 20000]) {
+        for (const refreshDelay of [800, 2000, 5000, 12000, 20000]) {
           const t = setTimeout(() => {
             if (this.status.running && !this.intentionalStop) {
               void this.captureScreenshotFrame(true).catch(() => {});

@@ -357,9 +357,12 @@ export default function App() {
     };
   }, [operator, syncLinuxFrame, handleStartKaliIso]);
 
-  // Keep ISO download percentage updating smoothly every 1.5s even if WebSocket frames are delayed
+  // Keep ISO download percentage and first VM frame updating smoothly every 1.5s
   const shouldPollDownloadProgress = Boolean(
-    operator && (linuxStatus.phase === 'installing' || linuxStatus.isoDownloading),
+    operator &&
+      (linuxStatus.phase === 'installing' ||
+        linuxStatus.isoDownloading ||
+        (linuxStatus.running && !linuxFrame?.data)),
   );
   useEffect(() => {
     if (!shouldPollDownloadProgress) return;
@@ -528,7 +531,7 @@ export default function App() {
               type="button"
               onClick={() => setCloudModalOpen(true)}
               aria-label="Doimiy Xotira"
-              title="Doimiy xotira (Render / Supabase / Neon), 60% RAM va Kali Linux sozlamalari"
+              title="Doimiy xotira (Render / Supabase / Neon), 60% RAM va Xubuntu 24.04 LTS sozlamalari"
               className={LIQUID_PILL_BTN}
             >
               <Cloud className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />
@@ -573,6 +576,7 @@ export default function App() {
           onMicStateChange={(enabled) => sendWs({ type: 'user:linux_mic_state', enabled })}
           onMicAudio={(data) => sendWs({ type: 'user:linux_mic_audio', data })}
           onRetry={() => void handleStartKaliIso(false)}
+          onRestart={() => void handleRestartKaliIso()}
         />
       </main>
 

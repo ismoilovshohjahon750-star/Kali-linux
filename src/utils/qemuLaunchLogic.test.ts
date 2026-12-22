@@ -7,6 +7,7 @@ import {
   buildQemuLaunchProfiles,
   buildResumableDiskDownloadScript,
   buildResumableIsoDownloadScript,
+  checkDiskSpaceForIso,
   computeContainerRamMb,
   computeIsoDownloadPercent,
   computePersistentRamAllocation,
@@ -19,6 +20,7 @@ import {
   isLinuxIsoComplete,
   isPreinstalledDiskReady,
   normalizeLinuxOsId,
+  parseIsoDownloadError,
   shouldUseDiskBackedRam,
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
@@ -117,16 +119,35 @@ test('buildResumableDiskDownloadScript supports raw qcow2 and gzip-compressed qc
   assert.match(gzScript, /qemu-img info '\/var\/data\/vm\/kali-disk\.qcow2\.unpack'/);
 });
 
-test('buildResumableIsoDownloadScript verifies minimum byte size before moving .part to final Xubuntu ISO', () => {
+test('buildResumableIsoDownloadScript verifies minimum byte size and records fatal curl errors', () => {
   const script = buildResumableIsoDownloadScript(
     '/var/data/iso/xubuntu-24.04.5-desktop-amd64.iso.part',
     '/var/data/iso/xubuntu-24.04.5-desktop-amd64.iso',
     LINUX_OS_PRESETS.kali.isoUrl,
     LINUX_OS_PRESETS.kali.minValidBytes,
   );
-  assert.match(script, /curl --proto =http,https --proto-redir =http,https -fL -C -/);
+  assert.match(script, /curl --proto =http,https --proto-redir =http,https -fSL -C -/);
   assert.match(script, /MIN_BYTES=4800000000/);
+  assert.match(script, /ERR_FILE='\/var\/data\/iso\/xubuntu-24\.04\.5-desktop-amd64\.iso\.part\.err'/);
+  assert.match(script, /grep -q "416"/);
+  assert.match(script, /no space left\|permission denied\|read-only file system/);
   assert.match(script, /mv -f "\$PART" "\$FINAL"/);
+});
+
+test('checkDiskSpaceForIso detects sufficient vs insufficient free space accounting for existing .part bytes', () => {
+  const gb = 1024 * 1024 * 1024;
+  assert.equal(checkDiskSpaceForIso(6 * gb, 0, 5 * gb).ok, true);
+  assert.equal(checkDiskSpaceForIso(4 * gb, 0, 5 * gb).ok, false);
+  assert.equal(checkDiskSpaceForIso(3 * gb, 3 * gb, 5 * gb).ok, true);
+  assert.ok(checkDiskSpaceForIso(4 * gb, 0, 5 * gb).shortfallBytes > 0);
+});
+
+test('parseIsoDownloadError maps HTTP 404, 403, disk full, and DNS errors to clear Uzbek messages', () => {
+  assert.match(parseIsoDownloadError('exit=22 curl: (22) The requested URL returned error: 404'), /HTTP 404/);
+  assert.match(parseIsoDownloadError('exit=22 curl: (22) The requested URL returned error: 403'), /403/);
+  assert.match(parseIsoDownloadError('exit=23 curl: (23) Failure writing output: No space left on device'), /bo‘sh joy yetarli emas/);
+  assert.match(parseIsoDownloadError('exit=6 curl: (6) Could not resolve host'), /DNS/);
+  assert.match(parseIsoDownloadError(''), /to‘xtab qoldi/);
 });
 
 test('computeContainerRamMb respects container cgroup limits smaller than host /proc/meminfo', () => {
@@ -254,7 +275,7 @@ test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadS
     /Xubuntu 24\.04 LTS.*50%/,
   );
 
-  assert.match(formatDiskDownloadStageText(0, 0), /Tayyor Kali Linux diski/);
+  assert.match(formatDiskDownloadStageText(0, 0), /Tayyor Xubuntu diski/);
   assert.match(formatDiskDownloadStageText(1_500_000_000, 3_000_000_000), /50%/);
   assert.match(formatDiskDownloadStageText(512 * 1024 * 1024, 0), /512\.0 MB/);
 });
