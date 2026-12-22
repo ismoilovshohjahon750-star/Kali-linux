@@ -3,7 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { Cloud, LogOut, RotateCcw, Square, User } from 'lucide-react';
 import { KaliCloudOffloadModal } from './components/KaliCloudOffloadModal.tsx';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
-import { RealLinuxView } from './components/RealLinuxView.tsx';
+import { WebLinuxDesktop } from './components/WebLinuxDesktop.tsx';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import type { AuthenticatedOperator } from './desktop/authTypes.ts';
 import {
@@ -552,32 +552,7 @@ export default function App() {
       </header>
 
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <RealLinuxView
-          status={linuxStatus}
-          frame={linuxFrame}
-          starting={startingVm}
-          allowRotate={true}
-          onStart={() => void handleStartKaliIso(false)}
-          onMoveAt={(x, y) => sendWs({ type: 'user:linux_move', x, y })}
-          onMouseButton={(action, x, y, button) =>
-            sendWs({ type: 'user:linux_mouse_button', action, x, y, button })
-          }
-          onDrag={(fromX, fromY, toX, toY, button) =>
-            sendWs({ type: 'user:linux_drag', fromX, fromY, toX, toY, button })
-          }
-          onClickAt={(x, y, button) => sendWs({ type: 'user:linux_click', x, y, button })}
-          onScrollAt={(x, y, deltaY) => sendWs({ type: 'user:linux_scroll', x, y, deltaY })}
-          onTypeText={(text, enter) => sendWs({ type: 'user:linux_type', text, enter })}
-          onPressKey={(key) => sendWs({ type: 'user:linux_key', key })}
-          registerAudioHandler={(handler) => {
-            linuxAudioHandlerRef.current = handler;
-          }}
-          onSpeakerToggle={(enabled) => sendWs({ type: 'user:linux_audio_subscribe', enabled })}
-          onMicStateChange={(enabled) => sendWs({ type: 'user:linux_mic_state', enabled })}
-          onMicAudio={(data) => sendWs({ type: 'user:linux_mic_audio', data })}
-          onRetry={() => void handleStartKaliIso(false)}
-          onRestart={() => void handleRestartKaliIso()}
-        />
+        <WebLinuxDesktop interactive={true} />
       </main>
 
       <KaliCloudOffloadModal
