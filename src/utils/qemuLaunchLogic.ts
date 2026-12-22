@@ -28,19 +28,19 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
     id: 'kali',
     name: 'Xubuntu 24.04 LTS',
     shortName: 'Xubuntu',
-    isoFileName: 'xubuntu-24.04-desktop-amd64.iso',
+    isoFileName: 'xubuntu-24.04.5-desktop-amd64.iso',
     diskFileName: 'xubuntu-disk.qcow2',
-    isoUrl: 'https://releases.ubuntu.com/24.04/xubuntu-24.04-desktop-amd64.iso',
-    expectedBytes: 4069978112, // 4,069,978,112 bytes (~3.8 GiB)
-    minValidBytes: 3800000000,
-    sizeLabel: '3.8 GB',
+    isoUrl: 'https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.5-desktop-amd64.iso',
+    expectedBytes: 5211408384, // 5,211,408,384 bytes (~5.2 GiB)
+    minValidBytes: 4800000000,
+    sizeLabel: '5.2 GB',
     arch: 'x64',
     diskSizeGb: 20,
     minRamMb: 1024,
     maxRamMb: 4096,
     windowTitle: 'Xubuntu',
     description:
-      'Xubuntu 24.04 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
+      'Xubuntu 24.04.5 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
   },
 };
 

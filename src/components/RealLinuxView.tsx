@@ -1571,7 +1571,7 @@ export function RealLinuxView({
                     {speedLabel ? (
                       <span className="text-cyan-300/90 font-medium">{speedLabel}</span>
                     ) : (
-                      <span>{progressPct < 100 ? 'Ulanmoqda...' : 'Tayyor'}</span>
+                      <span>{progressPct < 100 ? 'Yuklanmoqda...' : 'Tayyor'}</span>
                     )}
                   </div>
                 </div>

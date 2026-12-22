@@ -119,13 +119,13 @@ test('buildResumableDiskDownloadScript supports raw qcow2 and gzip-compressed qc
 
 test('buildResumableIsoDownloadScript verifies minimum byte size before moving .part to final Xubuntu ISO', () => {
   const script = buildResumableIsoDownloadScript(
-    '/var/data/iso/xubuntu-24.04-desktop-amd64.iso.part',
-    '/var/data/iso/xubuntu-24.04-desktop-amd64.iso',
+    '/var/data/iso/xubuntu-24.04.5-desktop-amd64.iso.part',
+    '/var/data/iso/xubuntu-24.04.5-desktop-amd64.iso',
     LINUX_OS_PRESETS.kali.isoUrl,
     LINUX_OS_PRESETS.kali.minValidBytes,
   );
   assert.match(script, /curl --proto =http,https --proto-redir =http,https -fL -C -/);
-  assert.match(script, /MIN_BYTES=3800000000/);
+  assert.match(script, /MIN_BYTES=4800000000/);
   assert.match(script, /mv -f "\$PART" "\$FINAL"/);
 });
 
@@ -247,7 +247,7 @@ test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadS
   assert.equal(formatDownloadSpeed(512 * 1024), '512 KB/s');
   assert.equal(formatDownloadSpeed(12.5 * 1024 * 1024), '12.5 MB/s');
 
-  assert.match(formatIsoDownloadStageText(0, 'kali'), /Xubuntu 24\.04 LTS.*3\.8 GB.*\(0%\)/);
+  assert.match(formatIsoDownloadStageText(0, 'kali'), /Xubuntu 24\.04 LTS.*5\.2 GB.*\(0%\)/);
   assert.equal(extractStagePercent(formatIsoDownloadStageText(0, 'kali')), 0);
   assert.match(
     formatIsoDownloadStageText(Math.round(LINUX_OS_PRESETS.kali.expectedBytes / 2), 'kali'),
