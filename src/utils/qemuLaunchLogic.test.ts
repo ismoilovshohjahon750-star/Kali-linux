@@ -117,15 +117,15 @@ test('buildResumableDiskDownloadScript supports raw qcow2 and gzip-compressed qc
   assert.match(gzScript, /qemu-img info '\/var\/data\/vm\/kali-disk\.qcow2\.unpack'/);
 });
 
-test('buildResumableIsoDownloadScript verifies minimum byte size before moving .part to final Kali ISO', () => {
+test('buildResumableIsoDownloadScript verifies minimum byte size before moving .part to final Xubuntu ISO', () => {
   const script = buildResumableIsoDownloadScript(
-    '/var/data/iso/kali-linux-2026.3-installer-netinst-amd64.iso.part',
-    '/var/data/iso/kali-linux-2026.3-installer-netinst-amd64.iso',
+    '/var/data/iso/xubuntu-24.04-desktop-amd64.iso.part',
+    '/var/data/iso/xubuntu-24.04-desktop-amd64.iso',
     LINUX_OS_PRESETS.kali.isoUrl,
     LINUX_OS_PRESETS.kali.minValidBytes,
   );
   assert.match(script, /curl --proto =http,https --proto-redir =http,https -fL -C -/);
-  assert.match(script, /MIN_BYTES=700000000/);
+  assert.match(script, /MIN_BYTES=3800000000/);
   assert.match(script, /mv -f "\$PART" "\$FINAL"/);
 });
 
@@ -166,15 +166,15 @@ test('shouldUseDiskBackedRam activates on tight containers and stays off on >= 2
   assert.equal(shouldUseDiskBackedRam(4096), false);
 });
 
-test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Kali Linux window title', () => {
+test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Xubuntu window title', () => {
   const kaliProfiles = buildQemuLaunchProfiles({
-    isoPath: '/var/data/iso/kali-linux-2026.3-installer-netinst-amd64.iso',
-    diskPath: '/var/data/vm/kali-disk.qcow2',
+    isoPath: '/var/data/iso/xubuntu-24.04-desktop-amd64.iso',
+    diskPath: '/var/data/vm/xubuntu-disk.qcow2',
     bootFlag: 'once=d',
     availableRamMb: 512,
     allocatedRamMb: 2432,
     forceDiskBackedRam: true,
-    osName: 'Kali Linux',
+    osName: 'Xubuntu',
     ramBackingPath: '/var/data/vm/qemu-ram.bin',
     cpuCount: 2,
     qmpSocketPath: '/tmp/kali-qemu-qmp.sock',
@@ -183,7 +183,7 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Kali Li
   assert.equal(kaliProfiles[0].label, 'gtk-ahci-primary');
   assert.equal(kaliProfiles[0].ramMb, 2432);
   assert.equal(kaliProfiles[0].diskBackedRam, true);
-  assert.ok(kaliProfiles[0].args.includes('Kali Linux'));
+  assert.ok(kaliProfiles[0].args.includes('Xubuntu'));
   for (const profile of kaliProfiles) {
     assert.ok(profile.args.includes('-qmp'));
     assert.ok(profile.args.includes('unix:/tmp/kali-qemu-qmp.sock,server=on,wait=off'));
@@ -200,15 +200,15 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Kali Li
 
   const directBoot = buildQemuLaunchProfiles({
     isoPath: null,
-    diskPath: '/root/VM/kali-disk.qcow2',
+    diskPath: '/root/VM/xubuntu-disk.qcow2',
     bootFlag: 'order=cd',
     availableRamMb: 723,
     allocatedRamMb: 1216,
     forceDiskBackedRam: true,
-    osName: 'Kali Linux',
+    osName: 'Xubuntu',
     ramBackingPath: WIN8_RAM_BACKING_PATH,
   });
-  assert.ok(directBoot[0].args.includes('Kali Linux'));
+  assert.ok(directBoot[0].args.includes('Xubuntu'));
   assert.ok(directBoot[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=1'));
   assert.ok(!directBoot[0].args.some((a) => a.includes('cd0') || a === '-cdrom'));
 });
@@ -226,7 +226,7 @@ test('extractQemuErrorDetail filters benign GTK/DBus warnings and surfaces real 
   assert.equal(extractQemuErrorDetail('', 1), 'kod: 1');
 });
 
-test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadSpeed format Kali Linux progress cleanly', () => {
+test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadSpeed format Xubuntu progress cleanly', () => {
   assert.equal(computeIsoDownloadPercent(0, LINUX_OS_PRESETS.kali.expectedBytes, false), 0);
   assert.equal(
     computeIsoDownloadPercent(
@@ -247,11 +247,11 @@ test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadS
   assert.equal(formatDownloadSpeed(512 * 1024), '512 KB/s');
   assert.equal(formatDownloadSpeed(12.5 * 1024 * 1024), '12.5 MB/s');
 
-  assert.match(formatIsoDownloadStageText(0, 'kali'), /Kali Linux 2026\.3.*712 MB.*\(0%\)/);
+  assert.match(formatIsoDownloadStageText(0, 'kali'), /Xubuntu 24\.04 LTS.*3\.8 GB.*\(0%\)/);
   assert.equal(extractStagePercent(formatIsoDownloadStageText(0, 'kali')), 0);
   assert.match(
     formatIsoDownloadStageText(Math.round(LINUX_OS_PRESETS.kali.expectedBytes / 2), 'kali'),
-    /Kali Linux 2026\.3.*50%/,
+    /Xubuntu 24\.04 LTS.*50%/,
   );
 
   assert.match(formatDiskDownloadStageText(0, 0), /Tayyor Kali Linux diski/);
@@ -263,8 +263,8 @@ test('extractStagePercent parses and clamps stage progress percentages cleanly',
   assert.equal(extractStagePercent(null), null);
   assert.equal(extractStagePercent(undefined), null);
   assert.equal(extractStagePercent(''), null);
-  assert.equal(extractStagePercent('Kali Linux ishga tushirilmoqda...'), null);
-  assert.equal(extractStagePercent('Kali Linux 2026.3 ISO yuklanmoqda: 356.0 MB / 712 MB (50%)'), 50);
+  assert.equal(extractStagePercent('Xubuntu ishga tushirilmoqda...'), null);
+  assert.equal(extractStagePercent('Xubuntu 24.04 LTS ISO yuklanmoqda: 2.0 GB / 3.8 GB (50%)'), 50);
   assert.equal(extractStagePercent('Tayyor Kali Linux diski yuklab olinmoqda (0%)...'), 0);
   assert.equal(extractStagePercent('Tugallandi (100%)'), 100);
   assert.equal(extractStagePercent('Clamped (180%)'), 100);

@@ -26,21 +26,21 @@ export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
   kali: {
     id: 'kali',
-    name: 'Kali Linux 2026.3',
-    shortName: 'Kali',
-    isoFileName: 'kali-linux-2026.3-installer-netinst-amd64.iso',
-    diskFileName: 'kali-disk.qcow2',
-    isoUrl: 'https://cdimage.kali.org/current/kali-linux-2026.3-installer-netinst-amd64.iso',
-    expectedBytes: 746586112, // 712 MiB exact verified kali-linux-2026.3-installer-netinst-amd64.iso
-    minValidBytes: 700000000,
-    sizeLabel: '712 MB',
+    name: 'Xubuntu 24.04 LTS',
+    shortName: 'Xubuntu',
+    isoFileName: 'xubuntu-24.04-desktop-amd64.iso',
+    diskFileName: 'xubuntu-disk.qcow2',
+    isoUrl: 'https://releases.ubuntu.com/24.04/xubuntu-24.04-desktop-amd64.iso',
+    expectedBytes: 4069978112, // 4,069,978,112 bytes (~3.8 GiB)
+    minValidBytes: 3800000000,
+    sizeLabel: '3.8 GB',
     arch: 'x64',
-    diskSizeGb: 16,
+    diskSizeGb: 20,
     minRamMb: 1024,
     maxRamMb: 4096,
-    windowTitle: 'Kali Linux',
+    windowTitle: 'Xubuntu',
     description:
-      'Rasmiy Kali Linux 2026.3 (64-bit Netinst) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
+      'Xubuntu 24.04 LTS (XFCE yengil ish stoli muhiti) — to‘g‘ridan-to‘g‘ri doimiy virtual diskka o‘rnatiladi',
   },
 };
 
