@@ -224,7 +224,7 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
 }
 
 const VM_QEMU_REGEX =
-  '^qemu-system-x86_64.*(slitaz|SliTaz|zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|slitaz-disk\\.qcow2|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
+  '^qemu-system-x86_64.*(fossapup|FossaPup|slitaz|SliTaz|zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|fossapup-disk\\.qcow2|slitaz-disk\\.qcow2|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
 const LEGACY_WIN8_QEMU_REGEX =
   '^qemu-system-x86_64.*(antiX|CorePlus|antix-disk\\.qcow2|tinycore-disk\\.qcow2|windows8\\.iso|win8-disk\\.qcow2)';
 
@@ -1007,9 +1007,11 @@ export async function triggerKaliIsoDownloadBackground(
     const space = readStorageSpaceMb(paths.isoDir);
     const isoTotalForCheck = expectedTotal || preset.expectedBytes;
     const reserveBytes =
-      isoTotalForCheck <= 250 * 1024 * 1024
-        ? 64 * 1024 * 1024
-        : 128 * 1024 * 1024;
+      preset.id === 'fossapup'
+        ? 24 * 1024 * 1024
+        : isoTotalForCheck <= 250 * 1024 * 1024
+          ? 64 * 1024 * 1024
+          : 128 * 1024 * 1024;
     const diskCheck = checkDiskSpaceForIso(
       space.freeStorageMb * 1024 * 1024,
       existingPartBytes,
@@ -1018,11 +1020,13 @@ export async function triggerKaliIsoDownloadBackground(
     );
     if (!diskCheck.ok) {
       const hint =
-        preset.id === 'xubuntu' || preset.id === 'zeqvero'
-          ? ' SliTaz Linux 64-bit (58 MB) ga o‘ting yoki Railway Volume hajmini oshiring.'
-          : space.totalStorageMb < 200
-            ? ' Railway Volume hajmini kamida 500 MB ga oshiring.'
-            : ' Keraksiz fayllarni tozalang yoki Volume hajmini oshiring.';
+        preset.id === 'fossapup'
+          ? ' Eski fayllarni tozalang yoki SliTaz Linux 64-bit (58 MB) ga o‘ting.'
+          : preset.id === 'xubuntu' || preset.id === 'zeqvero'
+            ? ' FossaPup64 (409 MB) yoki SliTaz Linux (58 MB) ga o‘ting.'
+            : space.totalStorageMb < 200
+              ? ' Railway Volume hajmini kamida 500 MB ga oshiring.'
+              : ' Keraksiz fayllarni tozalang yoki Volume hajmini oshiring.';
       throw new Error(
         `${preset.name} ISO uchun diskda bo‘sh joy yetarli emas (bo‘sh: ${formatBytesCompact(diskCheck.freeBytes)}, kerak: ${formatBytesCompact(diskCheck.neededBytes)}).${hint}`,
       );

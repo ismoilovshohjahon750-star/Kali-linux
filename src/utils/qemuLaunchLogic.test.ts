@@ -25,14 +25,24 @@ import {
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
 
-test('normalizeLinuxOsId and isLinuxIsoComplete validate slitaz, zeqvero, alpine, and xubuntu presets', () => {
-  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['slitaz', 'zeqvero', 'alpine', 'xubuntu', 'kali']);
+test('normalizeLinuxOsId and isLinuxIsoComplete validate fossapup, slitaz, zeqvero, alpine, and xubuntu presets', () => {
+  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['fossapup', 'slitaz', 'zeqvero', 'alpine', 'xubuntu', 'kali']);
+  assert.equal(normalizeLinuxOsId('fossapup'), 'fossapup');
+  assert.equal(normalizeLinuxOsId('puppy'), 'fossapup');
   assert.equal(normalizeLinuxOsId('slitaz'), 'slitaz');
   assert.equal(normalizeLinuxOsId('zeqvero'), 'zeqvero');
   assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
   assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
   assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
-  assert.equal(normalizeLinuxOsId('unknown'), 'slitaz');
+  assert.equal(normalizeLinuxOsId('unknown'), 'fossapup');
+
+  assert.equal(
+    LINUX_OS_PRESETS.fossapup.isoUrl,
+    'https://distro.ibiblio.org/puppylinux/puppy-fossa/fossapup64-9.5.iso',
+  );
+  assert.equal(isLinuxIsoComplete(0, 'fossapup'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.fossapup.minValidBytes - 1, 'fossapup'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.fossapup.expectedBytes, 'fossapup'), true);
 
   assert.equal(
     LINUX_OS_PRESETS.slitaz.isoUrl,
@@ -258,6 +268,18 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Xubuntu
   assert.ok(directBoot[0].args.includes('Xubuntu'));
   assert.ok(directBoot[0].args.includes('ide-hd,drive=disk0,bus=ahci.0,bootindex=1'));
   assert.ok(!directBoot[0].args.some((a) => a.includes('cd0') || a === '-cdrom'));
+
+  const fossaContainerRam = buildQemuLaunchProfiles({
+    isoPath: '/data/iso/fossapup64-9.5.iso',
+    diskPath: '/data/vm/fossapup-disk.qcow2',
+    bootFlag: 'once=d',
+    availableRamMb: 850,
+    disableDiskBackedRam: true,
+    osName: 'FossaPup64',
+  });
+  assert.equal(fossaContainerRam[0].diskBackedRam, false);
+  assert.equal(fossaContainerRam[0].ramMb, 576);
+  assert.ok(!fossaContainerRam[0].args.some((a) => a.includes('memory-backend-file')));
 });
 
 test('extractQemuErrorDetail filters benign GTK/DBus warnings and surfaces real QEMU errors', () => {

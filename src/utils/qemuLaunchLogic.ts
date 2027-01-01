@@ -1,6 +1,6 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export type LinuxVmOsId = 'slitaz' | 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
+export type LinuxVmOsId = 'fossapup' | 'slitaz' | 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
 
 export interface LinuxVmOsPreset {
   id: LinuxVmOsId;
@@ -20,15 +20,35 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'slitaz';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'fossapup';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
+export const FOSSAPUP_ISO_URL =
+  'https://distro.ibiblio.org/puppylinux/puppy-fossa/fossapup64-9.5.iso';
 export const SLITAZ_ISO_URL =
   'https://mirror.slitaz.org/archives/rolling/slitaz-rolling-core64.iso';
 export const ZEQVERO_ISO_URL =
   'https://github.com/ismoilovshohjahon750-star/iso/releases/download/Iso/ZeqveroOS-0.6-DEMO-20261228.iso';
 
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
+  fossapup: {
+    id: 'fossapup',
+    name: 'FossaPup64 9.5',
+    shortName: 'FossaPup64',
+    isoFileName: 'fossapup64-9.5.iso',
+    diskFileName: 'fossapup-disk.qcow2',
+    isoUrl: FOSSAPUP_ISO_URL,
+    expectedBytes: 428867584, // 428,867,584 bytes (~409 MiB)
+    minValidBytes: 410000000,
+    sizeLabel: '409 MB',
+    arch: 'x64',
+    diskSizeGb: 2,
+    minRamMb: 512,
+    maxRamMb: 1024,
+    windowTitle: 'FossaPup64',
+    description:
+      'FossaPup64 9.5 (Ubuntu 20.04 asosidagi to‘liq desktop, ~409 MB) — 1 GB RAM va 503 MB disk uchun mos',
+  },
   slitaz: {
     id: 'slitaz',
     name: 'SliTaz Linux 64-bit',
@@ -123,11 +143,12 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
 
 export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
   const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'fossapup' || clean === 'puppy') return 'fossapup';
   if (clean === 'slitaz') return 'slitaz';
   if (clean === 'zeqvero') return 'zeqvero';
   if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
   if (clean === 'alpine') return 'alpine';
-  return 'slitaz';
+  return 'fossapup';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {
@@ -173,6 +194,7 @@ export interface QemuLaunchOptions {
   availableRamMb: number;
   allocatedRamMb?: number;
   forceDiskBackedRam?: boolean;
+  disableDiskBackedRam?: boolean;
   osName?: string;
   cpuCount?: number;
   ramBackingPath?: string;
@@ -594,7 +616,9 @@ export function computeSafeGuestRamMb(availableRamMb: number, maxGuestMb = 2048)
  */
 export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProfile[] {
   const ramBackingPath = opts.ramBackingPath || WIN8_RAM_BACKING_PATH;
-  const useDiskBacked = Boolean(opts.forceDiskBackedRam) || shouldUseDiskBackedRam(opts.availableRamMb);
+  const useDiskBacked = opts.disableDiskBackedRam
+    ? false
+    : Boolean(opts.forceDiskBackedRam) || shouldUseDiskBackedRam(opts.availableRamMb);
   const hasIso = Boolean(opts.isoPath && opts.isoPath.trim());
   const preferIde = opts.diskBus === 'ide';
   const vmTitle = (opts.osName || 'Xubuntu').trim();
@@ -613,7 +637,7 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
     ? Math.max(256, Math.floor((configuredRam * 0.75) / 64) * 64)
     : useDiskBacked
       ? primaryRam
-      : Math.max(512, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
+      : Math.max(256, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
   const minimalRam = Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
 
   // Single vCPU on tight TCG containers avoids boot contention and saves host RAM

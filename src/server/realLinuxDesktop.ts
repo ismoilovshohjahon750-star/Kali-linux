@@ -1265,14 +1265,17 @@ class RealLinuxDesktopManager {
         }
 
         // Recompute RAM allocation right before spawning QEMU.
-        // Only force disk-backed qemu-ram.bin on a real persistent volume (Railway/Render) when host RAM is tight;
-        // on ephemeral overlayfs or containers with ample RAM, avoid wasting disk or hitting OOM.
+        // Only use disk-backed qemu-ram.bin on a real persistent volume (Railway/Render) when host RAM is tight
+        // AND the volume actually has enough free space left for the RAM backing file after the ISO.
         this.cleanupRamBackingFile();
         const freshStorage = getPersistentStorageStatus(activeOsId);
         const memInfo = readMemInfoMb();
         const availRamMb = memInfo.availableRamMb || memInfo.totalRamMb || 1024;
+        const canFitDiskBackedRam =
+          freshStorage.diskBackedRamEligible &&
+          freshStorage.freeStorageMb >= preset.minRamMb + 128;
         const useDiskBackedRam =
-          freshStorage.diskBackedRamEligible && shouldUseDiskBackedRam(availRamMb);
+          canFitDiskBackedRam && shouldUseDiskBackedRam(availRamMb);
         const profiles = buildQemuLaunchProfiles({
           isoPath: usePreinstalledDisk ? null : isoPath,
           diskPath,
@@ -1280,6 +1283,7 @@ class RealLinuxDesktopManager {
           availableRamMb: availRamMb,
           allocatedRamMb: useDiskBackedRam ? freshStorage.ramAllocation.allocatedRamMb : undefined,
           forceDiskBackedRam: useDiskBackedRam,
+          disableDiskBackedRam: !useDiskBackedRam,
           osName: preset.windowTitle,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
           ramBackingPath: freshStorage.ramBackingPath,
