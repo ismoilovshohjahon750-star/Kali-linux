@@ -14,7 +14,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: VM_OS_PRESET
-        value: zeqvero
+        value: slitaz
       - key: VM_STORAGE_TO_RAM_PERCENT
         value: "60"
       - key: RESET_STORAGE_ON_DEPLOY

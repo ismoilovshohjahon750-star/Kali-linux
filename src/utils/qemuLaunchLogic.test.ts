@@ -25,13 +25,22 @@ import {
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
 
-test('normalizeLinuxOsId and isLinuxIsoComplete validate zeqvero, alpine, and xubuntu presets', () => {
-  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['zeqvero', 'alpine', 'xubuntu', 'kali']);
+test('normalizeLinuxOsId and isLinuxIsoComplete validate slitaz, zeqvero, alpine, and xubuntu presets', () => {
+  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['slitaz', 'zeqvero', 'alpine', 'xubuntu', 'kali']);
+  assert.equal(normalizeLinuxOsId('slitaz'), 'slitaz');
   assert.equal(normalizeLinuxOsId('zeqvero'), 'zeqvero');
   assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
   assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
   assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
-  assert.equal(normalizeLinuxOsId('unknown'), 'zeqvero');
+  assert.equal(normalizeLinuxOsId('unknown'), 'slitaz');
+
+  assert.equal(
+    LINUX_OS_PRESETS.slitaz.isoUrl,
+    'https://mirror.slitaz.org/archives/rolling/slitaz-rolling-core64.iso',
+  );
+  assert.equal(isLinuxIsoComplete(0, 'slitaz'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.slitaz.minValidBytes - 1, 'slitaz'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.slitaz.expectedBytes, 'slitaz'), true);
 
   assert.equal(
     LINUX_OS_PRESETS.zeqvero.isoUrl,

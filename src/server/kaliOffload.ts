@@ -224,7 +224,7 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
 }
 
 const VM_QEMU_REGEX =
-  '^qemu-system-x86_64.*(zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
+  '^qemu-system-x86_64.*(slitaz|SliTaz|zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|slitaz-disk\\.qcow2|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
 const LEGACY_WIN8_QEMU_REGEX =
   '^qemu-system-x86_64.*(antiX|CorePlus|antix-disk\\.qcow2|tinycore-disk\\.qcow2|windows8\\.iso|win8-disk\\.qcow2)';
 
@@ -1005,19 +1005,23 @@ export async function triggerKaliIsoDownloadBackground(
       existingPartBytes = 0;
     }
     const space = readStorageSpaceMb(paths.isoDir);
-    const reserveBytes = 128 * 1024 * 1024;
+    const isoTotalForCheck = expectedTotal || preset.expectedBytes;
+    const reserveBytes =
+      isoTotalForCheck <= 250 * 1024 * 1024
+        ? 64 * 1024 * 1024
+        : 128 * 1024 * 1024;
     const diskCheck = checkDiskSpaceForIso(
       space.freeStorageMb * 1024 * 1024,
       existingPartBytes,
-      expectedTotal || preset.expectedBytes,
+      isoTotalForCheck,
       reserveBytes,
     );
     if (!diskCheck.ok) {
       const hint =
-        preset.id === 'xubuntu'
-          ? ' ZeqveroOS 0.6 DEMO (1.1 GB) ga o‘ting yoki disk hajmini oshiring.'
-          : space.totalStorageMb < 1500
-            ? ' Railway Volume hajmini kamida 2–5 GB ga oshiring.'
+        preset.id === 'xubuntu' || preset.id === 'zeqvero'
+          ? ' SliTaz Linux 64-bit (58 MB) ga o‘ting yoki Railway Volume hajmini oshiring.'
+          : space.totalStorageMb < 200
+            ? ' Railway Volume hajmini kamida 500 MB ga oshiring.'
             : ' Keraksiz fayllarni tozalang yoki Volume hajmini oshiring.';
       throw new Error(
         `${preset.name} ISO uchun diskda bo‘sh joy yetarli emas (bo‘sh: ${formatBytesCompact(diskCheck.freeBytes)}, kerak: ${formatBytesCompact(diskCheck.neededBytes)}).${hint}`,

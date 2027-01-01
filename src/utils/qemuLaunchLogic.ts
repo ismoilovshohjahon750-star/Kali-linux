@@ -1,6 +1,6 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export type LinuxVmOsId = 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
+export type LinuxVmOsId = 'slitaz' | 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
 
 export interface LinuxVmOsPreset {
   id: LinuxVmOsId;
@@ -20,13 +20,33 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'zeqvero';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'slitaz';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
+export const SLITAZ_ISO_URL =
+  'https://mirror.slitaz.org/archives/rolling/slitaz-rolling-core64.iso';
 export const ZEQVERO_ISO_URL =
   'https://github.com/ismoilovshohjahon750-star/iso/releases/download/Iso/ZeqveroOS-0.6-DEMO-20261228.iso';
 
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
+  slitaz: {
+    id: 'slitaz',
+    name: 'SliTaz Linux 64-bit',
+    shortName: 'SliTaz',
+    isoFileName: 'slitaz-rolling-core64.iso',
+    diskFileName: 'slitaz-disk.qcow2',
+    isoUrl: SLITAZ_ISO_URL,
+    expectedBytes: 61173760, // 61,173,760 bytes (~58.3 MB)
+    minValidBytes: 55000000,
+    sizeLabel: '58 MB',
+    arch: 'x64',
+    diskSizeGb: 2,
+    minRamMb: 256,
+    maxRamMb: 1024,
+    windowTitle: 'SliTaz Linux',
+    description:
+      'SliTaz Linux 64-bit (yengil grafik ish stoli, ~58 MB) — 500 MB Railway Volume uchun mos',
+  },
   zeqvero: {
     id: 'zeqvero',
     name: 'ZeqveroOS 0.6 DEMO',
@@ -103,10 +123,11 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
 
 export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
   const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'slitaz') return 'slitaz';
   if (clean === 'zeqvero') return 'zeqvero';
   if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
   if (clean === 'alpine') return 'alpine';
-  return 'zeqvero';
+  return 'slitaz';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {

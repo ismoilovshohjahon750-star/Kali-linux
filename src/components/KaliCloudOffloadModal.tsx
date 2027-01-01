@@ -768,8 +768,8 @@ export function KaliCloudOffloadModal({
                   <div className="text-[11px] text-white/55 truncate">
                     {status?.kaliVm.osName || activePreset.name}
                   </div>
-                  <div className="flex items-center gap-1 pt-0.5 pb-1">
-                    {(['zeqvero', 'xubuntu'] as const).map((choice) => {
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5 pb-1">
+                    {(['slitaz', 'zeqvero', 'xubuntu'] as const).map((choice) => {
                       const p = LINUX_OS_PRESETS[choice];
                       const selected = activeOsId === choice;
                       return (
