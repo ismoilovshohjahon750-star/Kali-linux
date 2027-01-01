@@ -1008,7 +1008,7 @@ export async function triggerKaliIsoDownloadBackground(
     const isoTotalForCheck = expectedTotal || preset.expectedBytes;
     const reserveBytes =
       preset.id === 'fossapup'
-        ? 24 * 1024 * 1024
+        ? 8 * 1024 * 1024
         : isoTotalForCheck <= 250 * 1024 * 1024
           ? 64 * 1024 * 1024
           : 128 * 1024 * 1024;

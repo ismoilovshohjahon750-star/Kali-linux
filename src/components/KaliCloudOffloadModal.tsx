@@ -129,8 +129,6 @@ interface KaliCloudOffloadModalProps {
   onClose: () => void;
 }
 
-const RAM_PERCENT_PRESETS = [50, 60, 70] as const;
-
 export function KaliCloudOffloadModal({
   open,
   operatorEmail,
@@ -273,7 +271,6 @@ export function KaliCloudOffloadModal({
     storage?.volumeProvider === 'railway' || storage?.providers.some((p) => p.id === 'railway'),
   );
   const volumeLabelShort = hasRailwayProvider ? 'Railway' : 'Render';
-  const activeRamPercent = storage?.ramAllocation.ramPercent ?? 60;
   const activeCloudMeta = storage?.providers.find((p) => p.id === cloudTab);
   const canUseSelectedCloud =
     cloudTab === 'firebase' ? Boolean(fbUser) : Boolean(activeCloudMeta?.configured);
@@ -666,7 +663,7 @@ export function KaliCloudOffloadModal({
                 Doimiy Xotira va {activePreset.shortName} VM Boshqaruvi
               </h2>
               <p className="text-[11px] text-white/60 truncate">
-                {activePreset.name} · {activeRamPercent}% xotira → RAM · {volumeLabelShort}, Supabase, Neon va Firebase
+                {activePreset.name} · Konteyner RAM · {volumeLabelShort}, Supabase, Neon va Firebase
               </p>
             </div>
           </div>
@@ -705,39 +702,22 @@ export function KaliCloudOffloadModal({
             </div>
           )}
 
-          {/* 60% Persistent Storage -> RAM Allocation & Volume Metrics */}
+          {/* Container RAM & Persistent Volume Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className={`${LIQUID_CARD} p-3 space-y-1.5`}>
+            <div className={`${LIQUID_CARD} p-3 space-y-1`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-white/55 flex items-center gap-1.5">
                   <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" strokeWidth={1.75} />
-                  <span>RAM (doimiy xotiradan)</span>
+                  <span>Konteyner RAM</span>
                 </span>
-                <span className="text-[11px] font-semibold text-cyan-200">{activeRamPercent}%</span>
               </div>
               <div className="text-xs font-semibold text-white">
-                {storage
-                  ? storage.volumeProvider === 'local'
-                    ? `Avto konteyner RAM`
-                    : `${storage.ramAllocation.allocatedRamMb} MB VM RAM`
+                {status
+                  ? `${status.availableRamMb} / ${status.totalRamMb} MB bo‘sh`
                   : 'Yuklanmoqda...'}
               </div>
-              <div className="flex items-center gap-1 pt-0.5">
-                {RAM_PERCENT_PRESETS.map((pct) => (
-                  <button
-                    key={pct}
-                    type="button"
-                    disabled={savingConfig}
-                    onClick={() => void handleUpdateStorageConfig({ ramPercent: pct })}
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer disabled:opacity-50 ${
-                      activeRamPercent === pct
-                        ? 'bg-cyan-500/25 border-cyan-300/60 text-cyan-100'
-                        : 'bg-white/[0.05] border-white/12 text-white/65 hover:bg-white/[0.1]'
-                    }`}
-                  >
-                    {pct}%
-                  </button>
-                ))}
+              <div className="text-[10px] text-white/50">
+                To‘g‘ridan-to‘g‘ri RAM (disk ishlatilmaydi)
               </div>
             </div>
 
@@ -758,7 +738,7 @@ export function KaliCloudOffloadModal({
                   : '...'}
               </div>
               <div className="text-[10px] text-white/50 truncate">
-                {storage?.mountPath || '/root/VM'} · {100 - activeRamPercent}% disk uchun
+                {storage?.mountPath || '/root/VM'} · Faqat ISO va disk fayllari
               </div>
             </div>
 

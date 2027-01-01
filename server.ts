@@ -1309,7 +1309,7 @@ async function startServer() {
       const preset = getActiveOsPreset();
       const storage = getPersistentStorageStatus();
       console.log(
-        `${preset.name} VM server running on http://0.0.0.0:${PORT} | Persistent: ${storage.volumeProvider} (${storage.mountPath}) | RAM: ${storage.ramAllocation.allocatedRamMb} MB (${storage.ramAllocation.ramPercent}%)`,
+        `${preset.name} VM server running on http://0.0.0.0:${PORT} | Persistent: ${storage.volumeProvider} (${storage.mountPath}) | Free disk: ${storage.freeStorageMb} MB | Mode: Direct container RAM`,
       );
       realWin10Bridge.setExecutionTarget('linux');
       realLinuxDesktop.notifyStatusChanged();

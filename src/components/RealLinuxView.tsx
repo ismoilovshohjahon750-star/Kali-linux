@@ -1122,8 +1122,7 @@ export function RealLinuxView({
   const isWaitingForFirstFrame = status.running && !frame?.data && !status.error;
   const showDownloadCard =
     showDownloadProgress && !status.isoReady && progressPct !== null;
-  const ramPct = status.ramStoragePercent ?? 60;
-  const allocatedRamLabel = status.allocatedRamMb ? `${status.allocatedRamMb} MB RAM` : `${ramPct}% RAM`;
+  const allocatedRamLabel = status.allocatedRamMb ? `${status.allocatedRamMb} MB RAM` : 'Avto RAM';
 
   const cursorInvScale = 1 / Math.max(1, Math.sqrt(zoom));
 
@@ -1527,7 +1526,7 @@ export function RealLinuxView({
               )}
               <span aria-hidden="true"> · </span>
               <span className="text-sky-300/90 font-medium">
-                {ramPct}% xotira → {allocatedRamLabel}
+                {allocatedRamLabel}
               </span>
             </p>
           </div>

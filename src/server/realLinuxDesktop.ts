@@ -40,13 +40,13 @@ import {
   DEFAULT_LINUX_OS_ID,
   buildQemuLaunchProfiles,
   computeIsoDownloadPercent,
+  computeSafeGuestRamMb,
   extractQemuErrorDetail,
   formatDiskDownloadStageText,
   formatIsoDownloadStageText,
   isLinuxIsoComplete,
   isPreinstalledDiskReady,
   parseIsoDownloadError,
-  shouldUseDiskBackedRam,
   type LinuxVmOsId,
 } from '../utils/qemuLaunchLogic.ts';
 import {
@@ -169,6 +169,8 @@ class RealLinuxDesktopManager {
     const preset = getActiveOsPreset(osId);
     const storage = getPersistentStorageStatus(osId);
     const isoProgress = this.readLiveIsoProgress(osId);
+    const mem = readMemInfoMb();
+    const vmRamMb = computeSafeGuestRamMb(mem.availableRamMb || mem.totalRamMb || 1024, preset.maxRamMb);
     return {
       ...createInitialLinuxStatus(isoProgress.isoReady, osId),
       osId: preset.id,
@@ -179,8 +181,8 @@ class RealLinuxDesktopManager {
       isoDownloadedBytes: isoProgress.downloadedBytes,
       isoTotalBytes: isoProgress.totalBytes,
       isoDownloadSpeedBps: this.isoDownloadSpeedBps,
-      allocatedRamMb: storage.ramAllocation.allocatedRamMb,
-      ramStoragePercent: storage.ramAllocation.ramPercent,
+      allocatedRamMb: vmRamMb,
+      ramStoragePercent: 0,
       persistentStorageProvider: storage.volumeProvider,
       cloudStorageProvider: storage.activeCloudProvider,
     };
@@ -219,12 +221,14 @@ class RealLinuxDesktopManager {
         ? computeIsoDownloadPercent(downloadedBytes, totalBytes, false)
         : null;
 
+    const mem = readMemInfoMb();
+    const vmRamMb = computeSafeGuestRamMb(mem.availableRamMb || mem.totalRamMb || 1024, preset.maxRamMb);
     return {
       ...this.status,
       osId: preset.id,
       osName: preset.name,
-      allocatedRamMb: storage.ramAllocation.allocatedRamMb,
-      ramStoragePercent: storage.ramAllocation.ramPercent,
+      allocatedRamMb: this.status.running && this.status.allocatedRamMb ? this.status.allocatedRamMb : vmRamMb,
+      ramStoragePercent: 0,
       persistentStorageProvider: storage.volumeProvider,
       cloudStorageProvider: storage.activeCloudProvider,
       isoReady: isComplete,
@@ -1039,14 +1043,18 @@ class RealLinuxDesktopManager {
 
         const isoPath = getActiveIsoPath(activeOsId);
         const diskPath = getActiveDiskPath(activeOsId);
-        const storage = getPersistentStorageStatus(activeOsId);
+        const startMem = readMemInfoMb();
+        const startVmRamMb = computeSafeGuestRamMb(
+          startMem.availableRamMb || startMem.totalRamMb || 1024,
+          preset.maxRamMb,
+        );
 
         this.status = {
           ...this.buildBaseStatus(activeOsId),
           phase: 'installing',
           stageText: opts?.resetDisk
             ? `${preset.name} virtual diski tozalanmoqda...`
-            : `${preset.name} muhiti tayyorlanmoqda (${storage.ramAllocation.ramPercent}% doimiy xotira → ${storage.ramAllocation.allocatedRamMb} MB RAM)...`,
+            : `${preset.name} muhiti tayyorlanmoqda (${startVmRamMb} MB konteyner RAM)...`,
         };
         this.emitStatus();
 
@@ -1144,7 +1152,7 @@ class RealLinuxDesktopManager {
             ...this.status,
             isoReady: true,
             phase: 'installing',
-            stageText: `${preset.name} (${storage.ramAllocation.allocatedRamMb} MB RAM — doimiy xotiraning ${storage.ramAllocation.ramPercent}%) ishga tushirilmoqda...`,
+            stageText: `${preset.name} (${startVmRamMb} MB konteyner RAM) ishga tushirilmoqda...`,
           };
           this.emitStatus();
         }
@@ -1264,26 +1272,19 @@ class RealLinuxDesktopManager {
           }
         }
 
-        // Recompute RAM allocation right before spawning QEMU.
-        // Only use disk-backed qemu-ram.bin on a real persistent volume (Railway/Render) when host RAM is tight
-        // AND the volume actually has enough free space left for the RAM backing file after the ISO.
+        // Always run QEMU in direct container RAM (never allocate qemu-ram.bin on persistent disk).
         this.cleanupRamBackingFile();
         const freshStorage = getPersistentStorageStatus(activeOsId);
         const memInfo = readMemInfoMb();
         const availRamMb = memInfo.availableRamMb || memInfo.totalRamMb || 1024;
-        const canFitDiskBackedRam =
-          freshStorage.diskBackedRamEligible &&
-          freshStorage.freeStorageMb >= preset.minRamMb + 128;
-        const useDiskBackedRam =
-          canFitDiskBackedRam && shouldUseDiskBackedRam(availRamMb);
         const profiles = buildQemuLaunchProfiles({
           isoPath: usePreinstalledDisk ? null : isoPath,
           diskPath,
           bootFlag,
           availableRamMb: availRamMb,
-          allocatedRamMb: useDiskBackedRam ? freshStorage.ramAllocation.allocatedRamMb : undefined,
-          forceDiskBackedRam: useDiskBackedRam,
-          disableDiskBackedRam: !useDiskBackedRam,
+          allocatedRamMb: undefined,
+          forceDiskBackedRam: false,
+          disableDiskBackedRam: true,
           osName: preset.windowTitle,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
           ramBackingPath: freshStorage.ramBackingPath,
@@ -1293,7 +1294,7 @@ class RealLinuxDesktopManager {
         });
 
         let launchedProc: ChildProcess | null = null;
-        let launchedRamMb = profiles[0]?.ramMb ?? freshStorage.ramAllocation.allocatedRamMb;
+        let launchedRamMb = profiles[0]?.ramMb ?? computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
         let lastErrorDetail = 'kod: 1';
 
         for (let attemptIdx = 0; attemptIdx < profiles.length; attemptIdx++) {
@@ -1437,7 +1438,7 @@ class RealLinuxDesktopManager {
           osId: preset.id,
           osName: preset.name,
           allocatedRamMb: launchedRamMb,
-          ramStoragePercent: freshStorage.ramAllocation.ramPercent,
+          ramStoragePercent: 0,
           persistentStorageProvider: freshStorage.volumeProvider,
           cloudStorageProvider: freshStorage.activeCloudProvider,
           phase: 'running',
