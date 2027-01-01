@@ -1,6 +1,6 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export type LinuxVmOsId = 'alpine' | 'xubuntu' | 'kali';
+export type LinuxVmOsId = 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
 
 export interface LinuxVmOsPreset {
   id: LinuxVmOsId;
@@ -20,10 +20,31 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'alpine';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'zeqvero';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
+export const ZEQVERO_ISO_URL =
+  'https://github.com/ismoilovshohjahon750-star/iso/releases/download/untagged-27e6bcf7ad61b5094e4d/ZeqveroOS-0.6-DEMO-20261228.iso';
+
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
+  zeqvero: {
+    id: 'zeqvero',
+    name: 'ZeqveroOS 0.6 DEMO',
+    shortName: 'ZeqveroOS',
+    isoFileName: 'ZeqveroOS-0.6-DEMO-20261228.iso',
+    diskFileName: 'zeqvero-disk.qcow2',
+    isoUrl: ZEQVERO_ISO_URL,
+    expectedBytes: 0, // Content-Length dynamically saved into .iso.total
+    minValidBytes: 1024 * 1024, // >= 1 MiB once downloaded
+    sizeLabel: 'ISO',
+    arch: 'x64',
+    diskSizeGb: 10,
+    minRamMb: 512,
+    maxRamMb: 2048,
+    windowTitle: 'ZeqveroOS',
+    description:
+      'ZeqveroOS 0.6 DEMO — GitHub Release ISO faylidan yuklab ishga tushirish',
+  },
   alpine: {
     id: 'alpine',
     name: 'Tezkor Yengil Linux (Alpine 3.20)',
@@ -82,9 +103,10 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
 
 export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
   const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'zeqvero') return 'zeqvero';
   if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
   if (clean === 'alpine') return 'alpine';
-  return 'alpine';
+  return 'zeqvero';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {
@@ -304,7 +326,8 @@ export function checkDiskSpaceForIso(
 ): { ok: boolean; neededBytes: number; freeBytes: number; shortfallBytes: number } {
   const safeFree = Math.max(0, Math.floor(Number.isFinite(freeBytes) ? freeBytes : 0));
   const safePart = Math.max(0, Math.floor(Number.isFinite(existingPartBytes) ? existingPartBytes : 0));
-  const safeExpected = Math.max(0, Math.floor(Number.isFinite(expectedBytes) ? expectedBytes : 0));
+  const rawExpected = Number.isFinite(expectedBytes) && expectedBytes > 0 ? expectedBytes : 1024 * 1024 * 1024;
+  const safeExpected = Math.max(0, Math.floor(rawExpected));
   const safeReserve = Math.max(0, Math.floor(Number.isFinite(reserveBytes) ? reserveBytes : 0));
   const remainingBytes = Math.max(0, safeExpected - safePart);
   const neededBytes = remainingBytes + safeReserve;
@@ -330,6 +353,9 @@ export function parseIsoDownloadError(rawError?: string | null, osName = 'Xubunt
     return `${osName} ISO uchun diskda bo‘sh joy yetarli emas. Keraksiz fayllarni tozalang yoki disk hajmini oshiring.`;
   }
   if (lower.includes('404')) {
+    if (lower.includes('untagged-') || lower.includes('draft')) {
+      return `${osName} ISO fayli serverda topilmadi (HTTP 404). GitHub draft (untagged) relizini Publish qiling va ommaviy havoladan foydalaning.`;
+    }
     return `${osName} ISO fayli serverda topilmadi (HTTP 404). Havolani tekshiring.`;
   }
   if (lower.includes('403') || lower.includes('401')) {
@@ -366,17 +392,21 @@ export function buildResumableIsoDownloadScript(
   const f = esc(finalPath);
   const u = esc(url);
   const e = esc(errPath || `${partPath}.err`);
+  const totalFile = esc(`${finalPath}.total`);
   return [
     `PART='${p}'`,
     `FINAL='${f}'`,
     `URL='${u}'`,
     `ERR_FILE='${e}'`,
+    `TOTAL_FILE='${totalFile}'`,
     `MIN_BYTES=${Math.floor(minValidBytes)}`,
     'rm -f "$ERR_FILE"',
     'if ! command -v curl >/dev/null 2>&1; then',
     '  echo "curl topilmadi" > "$ERR_FILE"',
     '  exit 1',
     'fi',
+    'EXPECTED=$(curl --proto =http,https --proto-redir =http,https -fsSLI -L --connect-timeout 15 "$URL" 2>/dev/null | awk \'tolower($1)=="content-length:" {val=$2} END {gsub(/\\r/,"",val); print val+0}\')',
+    'if [ "${EXPECTED:-0}" -gt 0 ]; then echo "$EXPECTED" > "$TOTAL_FILE"; fi',
     'CONSEC_FATAL=0',
     'CONSEC_NET=0',
     'for attempt in $(seq 1 15); do',
@@ -386,7 +416,13 @@ export function buildResumableIsoDownloadScript(
     '  LAST_ERR=$(tail -n 3 "$CURL_ERR" 2>/dev/null | tr "\\n" " " | cut -c1-220)',
     '  rm -f "$CURL_ERR"',
     '  SIZE=$(stat -c%s "$PART" 2>/dev/null || echo 0)',
-    '  if [ "$SIZE" -ge "$MIN_BYTES" ]; then',
+    '  if [ "${EXPECTED:-0}" -gt 0 ]; then',
+    '    if [ "$SIZE" -ge "$EXPECTED" ] && [ "$SIZE" -ge "$MIN_BYTES" ]; then',
+    '      rm -f "$ERR_FILE"',
+    '      mv -f "$PART" "$FINAL"',
+    '      exit 0',
+    '    fi',
+    '  elif [ "$RC" -eq 0 ] && [ "$SIZE" -ge "$MIN_BYTES" ]; then',
     '    rm -f "$ERR_FILE"',
     '    mv -f "$PART" "$FINAL"',
     '    exit 0',
@@ -407,7 +443,7 @@ export function buildResumableIsoDownloadScript(
     '  fi',
     '  if [ "$RC" -eq 22 ] && echo "$LAST_ERR" | grep -qE "401|403|404|410"; then',
     '    CONSEC_FATAL=$((CONSEC_FATAL + 1))',
-    '    echo "exit=${RC} ${LAST_ERR}" > "$ERR_FILE"',
+    '    echo "exit=${RC} ${LAST_ERR} (${URL})" > "$ERR_FILE"',
     '    if [ "$CONSEC_FATAL" -ge 2 ]; then exit 1; fi',
     '    sleep 3',
     '    continue',
@@ -770,8 +806,9 @@ export function computeIsoDownloadPercent(
 ): number {
   if (isComplete) return 100;
   const safeDone = Math.max(0, Math.floor(downloadedBytes || 0));
-  const safeTotal = Math.max(1, Math.floor(totalBytes || LINUX_OS_PRESETS.kali.expectedBytes));
   if (safeDone <= 0) return 0;
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return 0;
+  const safeTotal = Math.max(1, Math.floor(totalBytes));
   return Math.min(99, Math.max(1, Math.round((safeDone / safeTotal) * 100)));
 }
 
@@ -789,24 +826,38 @@ export function formatDownloadSpeed(bytesPerSec: number): string {
 export function formatIsoDownloadStageText(
   partBytes: number,
   osIdOrTotalBytes: LinuxVmOsId | number = DEFAULT_LINUX_OS_ID,
+  totalBytesOverride?: number,
 ): string {
   const preset =
     typeof osIdOrTotalBytes === 'string'
       ? getLinuxOsPreset(osIdOrTotalBytes)
       : getLinuxOsPreset(DEFAULT_LINUX_OS_ID);
-  const totalBytes =
-    typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
-      ? osIdOrTotalBytes
-      : preset.expectedBytes;
+  const resolvedTotal =
+    typeof totalBytesOverride === 'number' && totalBytesOverride > 0
+      ? totalBytesOverride
+      : typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
+        ? osIdOrTotalBytes
+        : preset.expectedBytes;
   const safePart = Math.max(0, Math.floor(partBytes || 0));
+  const hasKnownTotal = Number.isFinite(resolvedTotal) && resolvedTotal > 0;
   const totalLabel =
-    typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
-      ? formatBytesCompact(totalBytes)
-      : preset.sizeLabel;
+    hasKnownTotal
+      ? typeof totalBytesOverride === 'number' && totalBytesOverride > 0
+        ? formatBytesCompact(resolvedTotal)
+        : typeof osIdOrTotalBytes === 'number' && osIdOrTotalBytes > 0
+          ? formatBytesCompact(resolvedTotal)
+          : preset.sizeLabel
+      : 'noma’lum';
+  if (!hasKnownTotal) {
+    if (safePart <= 0) {
+      return `${preset.name} ISO fayli ulanmoqda...`;
+    }
+    return `${preset.name} ISO yuklanmoqda: ${formatBytesCompact(safePart)}`;
+  }
   if (safePart <= 0) {
     return `${preset.name} ISO fayli yuklab olinmoqda: 0 B / ${totalLabel} (0%)`;
   }
-  const pct = computeIsoDownloadPercent(safePart, totalBytes, false);
+  const pct = computeIsoDownloadPercent(safePart, resolvedTotal, false);
   return `${preset.name} ISO yuklanmoqda: ${formatBytesCompact(safePart)} / ${totalLabel} (${pct}%)`;
 }
 

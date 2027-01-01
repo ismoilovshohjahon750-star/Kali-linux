@@ -1,4 +1,8 @@
-import type { LinuxVmOsId } from '../utils/qemuLaunchLogic.ts';
+import {
+  DEFAULT_LINUX_OS_ID,
+  getLinuxOsPreset,
+  type LinuxVmOsId,
+} from '../utils/qemuLaunchLogic.ts';
 
 export type ExecutionTarget = 'linux' | 'sandbox' | 'real-win10';
 
@@ -125,8 +129,9 @@ export function shouldShowCenteredStartButton(
 
 export function createInitialLinuxStatus(
   isoReady = false,
-  osId: LinuxVmOsId = 'alpine',
+  osId: LinuxVmOsId = DEFAULT_LINUX_OS_ID,
 ): LinuxDesktopStatus {
+  const preset = getLinuxOsPreset(osId);
   return {
     available: true,
     running: false,
@@ -135,8 +140,8 @@ export function createInitialLinuxStatus(
     isoReady,
     vmRunning: false,
     display: ':99',
-    osId,
-    osName: 'Tezkor Yengil Linux (Alpine 3.20)',
+    osId: preset.id,
+    osName: preset.name,
     ramStoragePercent: 60,
     screenWidth: 1280,
     screenHeight: 720,

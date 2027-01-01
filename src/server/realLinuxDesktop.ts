@@ -29,6 +29,7 @@ import {
   isPreinstalledDiskOnDisk,
   readDiskDownloadProgress,
   readIsoDownloadError,
+  readIsoTotalBytes,
   readMemInfoMb,
   resetWin8DiskForReinstall,
   triggerKaliIsoDownloadBackground,
@@ -36,6 +37,7 @@ import {
 } from './kaliOffload.ts';
 import { getPersistentStorageStatus } from './persistentStorage.ts';
 import {
+  DEFAULT_LINUX_OS_ID,
   buildQemuLaunchProfiles,
   computeIsoDownloadPercent,
   extractQemuErrorDetail,
@@ -124,11 +126,12 @@ class RealLinuxDesktopManager {
     const osId = getActiveOsId(osOverride);
     const preset = getActiveOsPreset(osId);
     const isoPath = getActiveIsoPath(osId);
-    const totalBytes = preset.expectedBytes;
+    const totalBytes = readIsoTotalBytes(osId);
     try {
       if (fs.existsSync(isoPath)) {
         const st = fs.statSync(isoPath);
-        if (st.isFile() && isLinuxIsoComplete(st.size, osId)) {
+        const meetsExpected = totalBytes <= 0 || st.size >= totalBytes;
+        if (st.isFile() && isLinuxIsoComplete(st.size, osId) && meetsExpected) {
           return {
             isoReady: true,
             downloadedBytes: st.size,
@@ -383,7 +386,7 @@ class RealLinuxDesktopManager {
     this.isoDownloadSpeedBps = 0;
   }
 
-  notifyIsoDownloadStarted(osId: LinuxVmOsId = 'kali'): void {
+  notifyIsoDownloadStarted(osId: LinuxVmOsId = DEFAULT_LINUX_OS_ID): void {
     if (this.hasIsoOnDisk(osId)) {
       this.emitStatus();
       return;
@@ -531,7 +534,8 @@ class RealLinuxDesktopManager {
         return;
       }
 
-      const stageText = formatIsoDownloadStageText(partBytes, osId);
+      const resolvedTotal = readIsoTotalBytes(osId);
+      const stageText = formatIsoDownloadStageText(partBytes, osId, resolvedTotal);
       if (now - lastLoggedAt >= 20000) {
         lastLoggedAt = now;
         console.log(`[Linux VM] ${stageText}`);
@@ -543,9 +547,9 @@ class RealLinuxDesktopManager {
         running: false,
         isoReady: false,
         isoDownloading: true,
-        isoDownloadPercent: computeIsoDownloadPercent(partBytes, preset.expectedBytes, false),
+        isoDownloadPercent: computeIsoDownloadPercent(partBytes, resolvedTotal, false),
         isoDownloadedBytes: partBytes,
-        isoTotalBytes: preset.expectedBytes,
+        isoTotalBytes: resolvedTotal,
         isoDownloadSpeedBps: this.isoDownloadSpeedBps,
         stageText,
         error: null,

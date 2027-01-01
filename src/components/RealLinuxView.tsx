@@ -1587,7 +1587,9 @@ export function RealLinuxView({
 
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono-tabular">
                     <span>
-                      {formatBytesCompact(downloadedBytes)} / {formatBytesCompact(totalBytes)}
+                      {(status.isoTotalBytes || activePreset.expectedBytes) > 0
+                        ? `${formatBytesCompact(downloadedBytes)} / ${formatBytesCompact(totalBytes)}`
+                        : formatBytesCompact(downloadedBytes)}
                     </span>
                     {speedLabel ? (
                       <span className="text-cyan-300/90 font-medium">{speedLabel}</span>

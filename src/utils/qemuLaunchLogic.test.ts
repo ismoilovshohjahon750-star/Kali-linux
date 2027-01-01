@@ -25,12 +25,21 @@ import {
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
 
-test('normalizeLinuxOsId and isLinuxIsoComplete validate alpine and xubuntu presets', () => {
-  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['alpine', 'xubuntu', 'kali']);
+test('normalizeLinuxOsId and isLinuxIsoComplete validate zeqvero, alpine, and xubuntu presets', () => {
+  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['zeqvero', 'alpine', 'xubuntu', 'kali']);
+  assert.equal(normalizeLinuxOsId('zeqvero'), 'zeqvero');
   assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
   assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
   assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
-  assert.equal(normalizeLinuxOsId('unknown'), 'alpine');
+  assert.equal(normalizeLinuxOsId('unknown'), 'zeqvero');
+
+  assert.equal(
+    LINUX_OS_PRESETS.zeqvero.isoUrl,
+    'https://github.com/ismoilovshohjahon750-star/iso/releases/download/untagged-27e6bcf7ad61b5094e4d/ZeqveroOS-0.6-DEMO-20261228.iso',
+  );
+  assert.equal(isLinuxIsoComplete(0, 'zeqvero'), false);
+  assert.equal(isLinuxIsoComplete(512 * 1024, 'zeqvero'), false);
+  assert.equal(isLinuxIsoComplete(2 * 1024 * 1024, 'zeqvero'), true);
 
   assert.equal(isLinuxIsoComplete(0, 'xubuntu'), false);
   assert.equal(isLinuxIsoComplete(400 * 1024 * 1024, 'xubuntu'), false);
@@ -142,8 +151,15 @@ test('checkDiskSpaceForIso detects sufficient vs insufficient free space account
   assert.ok(checkDiskSpaceForIso(4 * gb, 0, 5 * gb).shortfallBytes > 0);
 });
 
-test('parseIsoDownloadError maps HTTP 404, 403, disk full, and DNS errors to clear Uzbek messages', () => {
+test('parseIsoDownloadError maps HTTP 404, draft untagged 404, 403, disk full, and DNS errors to clear Uzbek messages', () => {
   assert.match(parseIsoDownloadError('exit=22 curl: (22) The requested URL returned error: 404'), /HTTP 404/);
+  assert.match(
+    parseIsoDownloadError(
+      'exit=22 curl: (22) The requested URL returned error: 404 (https://github.com/ismoilovshohjahon750-star/iso/releases/download/untagged-27e6bcf7ad61b5094e4d/ZeqveroOS-0.6-DEMO-20261228.iso)',
+      'ZeqveroOS 0.6 DEMO',
+    ),
+    /Publish/i,
+  );
   assert.match(parseIsoDownloadError('exit=22 curl: (22) The requested URL returned error: 403'), /403/);
   assert.match(parseIsoDownloadError('exit=23 curl: (23) Failure writing output: No space left on device'), /bo‘sh joy yetarli emas/);
   assert.match(parseIsoDownloadError('exit=6 curl: (6) Could not resolve host'), /DNS/);
@@ -268,12 +284,15 @@ test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadS
   assert.equal(formatDownloadSpeed(512 * 1024), '512 KB/s');
   assert.equal(formatDownloadSpeed(12.5 * 1024 * 1024), '12.5 MB/s');
 
-  assert.match(formatIsoDownloadStageText(0, 'kali'), /Xubuntu 24\.04 LTS.*5\.2 GB.*\(0%\)/);
+  assert.match(formatIsoDownloadStageText(0, 'kali'), /Xubuntu 24\.04(\.5)? LTS.*5\.2 GB.*\(0%\)/);
   assert.equal(extractStagePercent(formatIsoDownloadStageText(0, 'kali')), 0);
   assert.match(
     formatIsoDownloadStageText(Math.round(LINUX_OS_PRESETS.kali.expectedBytes / 2), 'kali'),
-    /Xubuntu 24\.04 LTS.*50%/,
+    /Xubuntu 24\.04(\.5)? LTS.*50%/,
   );
+  assert.match(formatIsoDownloadStageText(0, 'zeqvero'), /ZeqveroOS 0\.6 DEMO.*ulanmoqda/);
+  assert.match(formatIsoDownloadStageText(10 * 1024 * 1024, 'zeqvero', 0), /ZeqveroOS 0\.6 DEMO.*10\.0 MB/);
+  assert.match(formatIsoDownloadStageText(50 * 1024 * 1024, 'zeqvero', 100 * 1024 * 1024), /ZeqveroOS 0\.6 DEMO.*50%/);
 
   assert.match(formatDiskDownloadStageText(0, 0), /Tayyor Xubuntu diski/);
   assert.match(formatDiskDownloadStageText(1_500_000_000, 3_000_000_000), /50%/);

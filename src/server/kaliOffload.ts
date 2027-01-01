@@ -218,7 +218,8 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
   return candidates;
 }
 
-const VM_QEMU_REGEX = '^qemu-system-x86_64.*(xubuntu|kali-linux|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
+const VM_QEMU_REGEX =
+  '^qemu-system-x86_64.*(zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
 const LEGACY_WIN8_QEMU_REGEX =
   '^qemu-system-x86_64.*(antiX|CorePlus|antix-disk\\.qcow2|tinycore-disk\\.qcow2|windows8\\.iso|win8-disk\\.qcow2)';
 
@@ -227,13 +228,16 @@ const LEGACY_WIN8_QEMU_REGEX =
  * virtual disk files from both the persistent volume and local /root directories.
  */
 export function purgeNonKaliIsoFiles(): number {
-  const preset = getLinuxOsPreset('kali');
-  const allowedIsoNames = new Set([
-    preset.isoFileName,
-    `${preset.isoFileName}.part`,
-    `${preset.isoFileName}.url`,
-    `${preset.isoFileName}.part.err`,
-  ]);
+  const preset = getActiveOsPreset();
+  const allowedIsoNames = preset.isoFileName
+    ? new Set([
+        preset.isoFileName,
+        `${preset.isoFileName}.part`,
+        `${preset.isoFileName}.url`,
+        `${preset.isoFileName}.total`,
+        `${preset.isoFileName}.part.err`,
+      ])
+    : new Set<string>();
   const paths = resolvePersistentVolumePaths();
   let removedCount = 0;
 
@@ -452,6 +456,26 @@ export async function stopIsoDownloadProcess(): Promise<void> {
   activeIsoDownloadPid = null;
   activeIsoDownloadOsId = null;
   await execFileAsync('pkill', ['-f', 'download-linux-iso\\.sh|\\.iso\\.part']).catch(() => {});
+}
+
+export function readIsoTotalBytes(osOverride?: LinuxVmOsId): number {
+  const preset = getActiveOsPreset(osOverride);
+  if (preset.expectedBytes > 0) {
+    return preset.expectedBytes;
+  }
+  const isoPath = getActiveIsoPath(preset.id);
+  const totalPath = `${isoPath}.total`;
+  try {
+    if (fs.existsSync(totalPath)) {
+      const parsed = Number(fs.readFileSync(totalPath, 'utf8').trim());
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return Math.floor(parsed);
+      }
+    }
+  } catch {
+    // ignore read error
+  }
+  return 0;
 }
 
 export function readIsoDownloadError(osOverride?: LinuxVmOsId): string {
@@ -806,6 +830,9 @@ export async function triggerKaliIsoDownloadBackground(
   osOverride?: LinuxVmOsId,
 ): Promise<KaliOffloadStatus> {
   const preset = getActiveOsPreset(osOverride);
+  if (!preset.isoUrl || !preset.isoFileName) {
+    throw new Error(`${preset.name} uchun ISO havolasi belgilanmagan.`);
+  }
   const paths = resolvePersistentVolumePaths();
   const isoPath = getActiveIsoPath(preset.id);
   const meta = getDiskMetaPaths(preset.id);
@@ -839,8 +866,11 @@ export async function triggerKaliIsoDownloadBackground(
     }
   }
 
+  const expectedTotal = readIsoTotalBytes(preset.id);
   const exists =
-    fs.existsSync(isoPath) && isLinuxIsoComplete(fs.statSync(isoPath).size, preset.id);
+    fs.existsSync(isoPath) &&
+    isLinuxIsoComplete(fs.statSync(isoPath).size, preset.id) &&
+    (expectedTotal <= 0 || fs.statSync(isoPath).size >= expectedTotal);
   if (!exists && !isDownloading) {
     let existingPartBytes = 0;
     try {
@@ -854,7 +884,7 @@ export async function triggerKaliIsoDownloadBackground(
     const diskCheck = checkDiskSpaceForIso(
       space.freeStorageMb * 1024 * 1024,
       existingPartBytes,
-      preset.expectedBytes,
+      expectedTotal || preset.expectedBytes,
     );
     if (!diskCheck.ok) {
       throw new Error(
