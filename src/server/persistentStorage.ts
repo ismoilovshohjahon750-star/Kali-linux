@@ -257,9 +257,15 @@ function defaultCloudProvider(): CloudStorageProviderId {
   return 'firebase';
 }
 
+function resolveConfiguredOsId(raw?: string | null): LinuxVmOsId {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (!clean || clean === 'kali') return DEFAULT_LINUX_OS_ID;
+  return normalizeLinuxOsId(clean);
+}
+
 export function readPersistentStorageConfig(): PersistentStorageConfig {
   const paths = resolvePersistentVolumePaths();
-  const envOs = normalizeLinuxOsId(process.env.VM_OS_PRESET || DEFAULT_LINUX_OS_ID);
+  const envOs = resolveConfiguredOsId(process.env.VM_OS_PRESET || DEFAULT_LINUX_OS_ID);
   const envRamPctRaw = Number(process.env.VM_STORAGE_TO_RAM_PERCENT);
   const envRamPercent = Number.isFinite(envRamPctRaw)
     ? Math.max(10, Math.min(80, Math.round(envRamPctRaw)))
@@ -274,7 +280,7 @@ export function readPersistentStorageConfig(): PersistentStorageConfig {
   try {
     if (!fs.existsSync(paths.configPath)) return fallback;
     const parsed = JSON.parse(fs.readFileSync(paths.configPath, 'utf8')) as Partial<PersistentStorageConfig>;
-    const osId = parsed.osId ? normalizeLinuxOsId(parsed.osId) : fallback.osId;
+    const osId = parsed.osId ? resolveConfiguredOsId(parsed.osId) : fallback.osId;
     const ramPercent =
       typeof parsed.ramPercent === 'number' && Number.isFinite(parsed.ramPercent)
         ? Math.max(10, Math.min(80, Math.round(parsed.ramPercent)))

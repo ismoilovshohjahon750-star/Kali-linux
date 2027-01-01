@@ -768,6 +768,27 @@ export function KaliCloudOffloadModal({
                   <div className="text-[11px] text-white/55 truncate">
                     {status?.kaliVm.osName || activePreset.name}
                   </div>
+                  <div className="flex items-center gap-1 pt-0.5 pb-1">
+                    {(['zeqvero', 'xubuntu'] as const).map((choice) => {
+                      const p = LINUX_OS_PRESETS[choice];
+                      const selected = activeOsId === choice;
+                      return (
+                        <button
+                          key={choice}
+                          type="button"
+                          disabled={savingConfig || optimizing}
+                          onClick={() => void handleUpdateStorageConfig({ osId: choice })}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer disabled:opacity-50 ${
+                            selected
+                              ? 'bg-emerald-500/25 border-emerald-300/60 text-emerald-100'
+                              : 'bg-white/[0.05] border-white/12 text-white/60 hover:bg-white/[0.1]'
+                          }`}
+                        >
+                          {p.shortName} ({p.sizeLabel})
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div className="text-xs font-semibold text-white truncate">
                     {status?.kaliVm.running
                       ? 'Faol (QEMU)'

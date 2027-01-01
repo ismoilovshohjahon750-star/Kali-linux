@@ -118,3 +118,27 @@ test('getPersistentStorageStatus marks ephemeral Railway runtime without volume 
   }
 });
 
+test('getPersistentStorageStatus migrates legacy VM_OS_PRESET=kali and saved kali config to zeqvero', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-legacy-os-test-'));
+  const vmDir = path.join(tmpDir, 'vm');
+  fs.mkdirSync(vmDir, { recursive: true });
+  fs.writeFileSync(path.join(vmDir, 'storage-config.json'), JSON.stringify({ osId: 'kali' }));
+
+  const prevDir = process.env.PERSISTENT_STORAGE_DIR;
+  const prevOs = process.env.VM_OS_PRESET;
+  process.env.PERSISTENT_STORAGE_DIR = tmpDir;
+  process.env.VM_OS_PRESET = 'kali';
+
+  try {
+    const status = getPersistentStorageStatus();
+    assert.equal(status.osId, 'zeqvero');
+  } finally {
+    if (prevDir === undefined) delete process.env.PERSISTENT_STORAGE_DIR;
+    else process.env.PERSISTENT_STORAGE_DIR = prevDir;
+    if (prevOs === undefined) delete process.env.VM_OS_PRESET;
+    else process.env.VM_OS_PRESET = prevOs;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

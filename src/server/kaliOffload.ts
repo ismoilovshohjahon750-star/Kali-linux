@@ -232,8 +232,8 @@ const LEGACY_WIN8_QEMU_REGEX =
  * Removes all non-active ISO files (.iso, .iso.part, .iso.url) and legacy antiX/TinyCore/Win8
  * virtual disk files from both the persistent volume and local /root directories.
  */
-export function purgeNonKaliIsoFiles(): number {
-  const preset = getActiveOsPreset();
+export function purgeNonKaliIsoFiles(osOverride?: LinuxVmOsId): number {
+  const preset = getActiveOsPreset(osOverride);
   const allowedIsoNames = preset.isoFileName
     ? new Set([
         preset.isoFileName,
@@ -253,7 +253,7 @@ export function purgeNonKaliIsoFiles(): number {
         if (!entry.isFile()) continue;
         const name = entry.name;
         const isIsoRelated =
-          /\.iso(\.part|\.url)?$/i.test(name) || name === 'download-win8.sh';
+          /\.iso(\.part(\.err)?|\.url|\.total)?$/i.test(name) || name === 'download-win8.sh';
         if (isIsoRelated && !allowedIsoNames.has(name)) {
           fs.rmSync(path.posix.join(dir, name), { force: true });
           removedCount += 1;
@@ -790,6 +790,20 @@ export async function optimizeKaliLightweight(): Promise<{
 
   purgeNonKaliIsoFiles();
 
+  const activeVmPid = await findRunningPid(VM_QEMU_REGEX);
+  if (activeVmPid === null) {
+    const paths = resolvePersistentVolumePaths();
+    for (const ramPath of new Set([paths.ramBackingPath, '/root/VM/qemu-ram.bin'])) {
+      try {
+        if (fs.existsSync(ramPath)) {
+          fs.rmSync(ramPath, { force: true });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   try {
     await execAsync(
       'rm -rf /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* /root/.cache/thumbnails/* 2>/dev/null || true',
@@ -936,7 +950,21 @@ export async function triggerKaliIsoDownloadBackground(
   fs.mkdirSync(paths.isoDir, { recursive: true });
   fs.mkdirSync(paths.vmDir, { recursive: true });
   cleanTemplateDesktopShell();
-  purgeNonKaliIsoFiles();
+  purgeNonKaliIsoFiles(preset.id);
+
+  // Reclaim stale qemu-ram.bin (can be 1-3 GB) before checking free disk space when QEMU is not running
+  const runningVmPid = await findRunningPid(VM_QEMU_REGEX);
+  if (runningVmPid === null) {
+    for (const ramPath of new Set([paths.ramBackingPath, '/root/VM/qemu-ram.bin'])) {
+      try {
+        if (fs.existsSync(ramPath)) {
+          fs.rmSync(ramPath, { force: true });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   const tmpPath = `${isoPath}.part`;
   const urlMarkerPath = `${isoPath}.url`;
@@ -977,14 +1005,22 @@ export async function triggerKaliIsoDownloadBackground(
       existingPartBytes = 0;
     }
     const space = readStorageSpaceMb(paths.isoDir);
+    const reserveBytes = 128 * 1024 * 1024;
     const diskCheck = checkDiskSpaceForIso(
       space.freeStorageMb * 1024 * 1024,
       existingPartBytes,
       expectedTotal || preset.expectedBytes,
+      reserveBytes,
     );
     if (!diskCheck.ok) {
+      const hint =
+        preset.id === 'xubuntu'
+          ? ' ZeqveroOS 0.6 DEMO (1.1 GB) ga o‘ting yoki disk hajmini oshiring.'
+          : space.totalStorageMb < 1500
+            ? ' Railway Volume hajmini kamida 2–5 GB ga oshiring.'
+            : ' Keraksiz fayllarni tozalang yoki Volume hajmini oshiring.';
       throw new Error(
-        `${preset.name} ISO uchun diskda bo‘sh joy yetarli emas (bo‘sh: ${formatBytesCompact(diskCheck.freeBytes)}, kerak: ${formatBytesCompact(diskCheck.neededBytes)}).`,
+        `${preset.name} ISO uchun diskda bo‘sh joy yetarli emas (bo‘sh: ${formatBytesCompact(diskCheck.freeBytes)}, kerak: ${formatBytesCompact(diskCheck.neededBytes)}).${hint}`,
       );
     }
 
