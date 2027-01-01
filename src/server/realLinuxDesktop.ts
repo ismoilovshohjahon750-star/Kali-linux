@@ -46,6 +46,7 @@ import {
   isLinuxIsoComplete,
   isPreinstalledDiskReady,
   parseIsoDownloadError,
+  shouldUseDiskBackedRam,
   type LinuxVmOsId,
 } from '../utils/qemuLaunchLogic.ts';
 import {
@@ -1263,17 +1264,22 @@ class RealLinuxDesktopManager {
           }
         }
 
-        // Recompute persistent storage 60% RAM allocation right before spawning QEMU
+        // Recompute RAM allocation right before spawning QEMU.
+        // Only force disk-backed qemu-ram.bin on a real persistent volume (Railway/Render) when host RAM is tight;
+        // on ephemeral overlayfs or containers with ample RAM, avoid wasting disk or hitting OOM.
         this.cleanupRamBackingFile();
         const freshStorage = getPersistentStorageStatus(activeOsId);
         const memInfo = readMemInfoMb();
+        const availRamMb = memInfo.availableRamMb || memInfo.totalRamMb || 1024;
+        const useDiskBackedRam =
+          freshStorage.diskBackedRamEligible && shouldUseDiskBackedRam(availRamMb);
         const profiles = buildQemuLaunchProfiles({
           isoPath: usePreinstalledDisk ? null : isoPath,
           diskPath,
           bootFlag,
-          availableRamMb: memInfo.availableRamMb || memInfo.totalRamMb || 1024,
-          allocatedRamMb: freshStorage.ramAllocation.allocatedRamMb,
-          forceDiskBackedRam: true,
+          availableRamMb: availRamMb,
+          allocatedRamMb: useDiskBackedRam ? freshStorage.ramAllocation.allocatedRamMb : undefined,
+          forceDiskBackedRam: useDiskBackedRam,
           osName: preset.windowTitle,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
           ramBackingPath: freshStorage.ramBackingPath,
@@ -1283,6 +1289,7 @@ class RealLinuxDesktopManager {
         });
 
         let launchedProc: ChildProcess | null = null;
+        let launchedRamMb = profiles[0]?.ramMb ?? freshStorage.ramAllocation.allocatedRamMb;
         let lastErrorDetail = 'kod: 1';
 
         for (let attemptIdx = 0; attemptIdx < profiles.length; attemptIdx++) {
@@ -1390,6 +1397,7 @@ class RealLinuxDesktopManager {
 
           if (qemuEarlyExit === null) {
             launchedProc = qemuProc;
+            launchedRamMb = profile.ramMb;
             if (!mappedWindow) {
               console.warn(
                 `[QEMU ${profile.label}] running (pid ${qemuProc.pid}) without xdotool wid match.`,
@@ -1424,7 +1432,7 @@ class RealLinuxDesktopManager {
           isoReady: true,
           osId: preset.id,
           osName: preset.name,
-          allocatedRamMb: freshStorage.ramAllocation.allocatedRamMb,
+          allocatedRamMb: launchedRamMb,
           ramStoragePercent: freshStorage.ramAllocation.ramPercent,
           persistentStorageProvider: freshStorage.volumeProvider,
           cloudStorageProvider: freshStorage.activeCloudProvider,

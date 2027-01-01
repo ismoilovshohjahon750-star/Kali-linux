@@ -31,12 +31,13 @@ test('getPersistentStorageStatus defaults to 60% storage-to-RAM allocation and e
   process.env.PERSISTENT_STORAGE_DIR = tmpDir;
   try {
     const status = getPersistentStorageStatus('kali');
-    assert.equal(status.osId, 'kali');
+    assert.equal(status.osId, 'xubuntu');
     assert.equal(status.ramAllocation.ramPercent, 60);
     assert.equal(status.ramAllocation.diskPercent, 40);
     assert.ok(status.ramAllocation.allocatedRamMb >= 1024);
     const providerIds = status.providers.map((p) => p.id);
     assert.deepEqual(providerIds, ['render', 'supabase', 'neon', 'firebase']);
+    assert.equal(status.diskBackedRamEligible, true);
   } finally {
     if (prevDir === undefined) {
       delete process.env.PERSISTENT_STORAGE_DIR;
@@ -46,3 +47,74 @@ test('getPersistentStorageStatus defaults to 60% storage-to-RAM allocation and e
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('getPersistentStorageStatus detects Railway volume over stale RENDER_DISK_PATH and exposes railway provider', () => {
+  const railwayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-railway-test-'));
+  const prevKeys = [
+    'PERSISTENT_STORAGE_DIR',
+    'RENDER_DISK_PATH',
+    'RAILWAY_ENVIRONMENT',
+    'RAILWAY_VOLUME_MOUNT_PATH',
+    'RAILWAY_PROJECT_ID',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of prevKeys) saved[k] = process.env[k];
+
+  delete process.env.PERSISTENT_STORAGE_DIR;
+  process.env.RENDER_DISK_PATH = '/var/data';
+  process.env.RAILWAY_ENVIRONMENT = 'production';
+  process.env.RAILWAY_VOLUME_MOUNT_PATH = railwayDir;
+
+  try {
+    const status = getPersistentStorageStatus('zeqvero');
+    assert.equal(status.volumeProvider, 'railway');
+    assert.equal(status.mountPath, railwayDir);
+    assert.equal(status.diskBackedRamEligible, true);
+    assert.equal(status.osId, 'zeqvero');
+    assert.deepEqual(
+      status.providers.map((p) => p.id),
+      ['railway', 'supabase', 'neon', 'firebase'],
+    );
+    assert.equal(status.providers[0].active, true);
+    assert.match(status.providers[0].label, /Railway/);
+  } finally {
+    for (const k of prevKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    fs.rmSync(railwayDir, { recursive: true, force: true });
+  }
+});
+
+test('getPersistentStorageStatus marks ephemeral Railway runtime without volume as local and not disk-backed RAM eligible', () => {
+  const prevKeys = [
+    'PERSISTENT_STORAGE_DIR',
+    'RENDER_DISK_PATH',
+    'RAILWAY_ENVIRONMENT',
+    'RAILWAY_VOLUME_MOUNT_PATH',
+    'RAILWAY_PROJECT_ID',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of prevKeys) saved[k] = process.env[k];
+
+  delete process.env.PERSISTENT_STORAGE_DIR;
+  delete process.env.RENDER_DISK_PATH;
+  delete process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  process.env.RAILWAY_PROJECT_ID = 'proj-123';
+  process.env.RAILWAY_ENVIRONMENT = 'production';
+
+  try {
+    const status = getPersistentStorageStatus('zeqvero');
+    assert.equal(status.volumeProvider, 'local');
+    assert.equal(status.diskBackedRamEligible, false);
+    assert.equal(status.providers[0].id, 'railway');
+    assert.equal(status.providers[0].configured, false);
+    assert.match(status.providers[0].detail, /Volumes/);
+  } finally {
+    for (const k of prevKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+

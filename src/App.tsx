@@ -531,7 +531,7 @@ export default function App() {
               type="button"
               onClick={() => setCloudModalOpen(true)}
               aria-label="Doimiy Xotira"
-              title="Doimiy xotira (Render / Supabase / Neon), 60% RAM va Xubuntu 24.04 LTS sozlamalari"
+              title="Doimiy xotira (Railway / Supabase / Neon), RAM boshqaruvi va ZeqveroOS sozlamalari"
               className={LIQUID_PILL_BTN}
             >
               <Cloud className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />

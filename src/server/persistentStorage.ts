@@ -33,7 +33,7 @@ export interface PersistentVolumePaths {
 }
 
 export interface ExternalProviderSummary {
-  id: 'render' | 'supabase' | 'neon' | 'firebase';
+  id: 'railway' | 'render' | 'supabase' | 'neon' | 'firebase';
   label: string;
   kind: 'volume' | 'cloud';
   configured: boolean;
@@ -47,6 +47,7 @@ export interface PersistentStorageStatus {
   isoDir: string;
   vmDir: string;
   ramBackingPath: string;
+  diskBackedRamEligible: boolean;
   totalStorageMb: number;
   freeStorageMb: number;
   usedStorageMb: number;
@@ -78,49 +79,69 @@ function isWritableDir(dirPath: string): boolean {
   }
 }
 
+export function isRailwayRuntime(): boolean {
+  return Boolean(
+    process.env.RAILWAY_ENVIRONMENT ||
+      process.env.RAILWAY_PROJECT_ID ||
+      process.env.RAILWAY_SERVICE_ID ||
+      process.env.RAILWAY_PUBLIC_DOMAIN ||
+      process.env.RAILWAY_VOLUME_NAME ||
+      process.env.RAILWAY_VOLUME_MOUNT_PATH ||
+      process.env.RAILWAY_STATIC_URL ||
+      process.env.RAILWAY_DEPLOYMENT_ID,
+  );
+}
+
+function tryEnsureWritableDir(dirPath: string): boolean {
+  const clean = String(dirPath || '').trim();
+  if (!clean) return false;
+  try {
+    fs.mkdirSync(clean, { recursive: true });
+    return isWritableDir(clean);
+  } catch {
+    return false;
+  }
+}
+
 export function resolvePersistentVolumePaths(): PersistentVolumePaths {
-  const envCustom = String(
-    process.env.PERSISTENT_STORAGE_DIR || process.env.RENDER_DISK_PATH || '',
-  ).trim();
+  const explicitPersistentDir = String(process.env.PERSISTENT_STORAGE_DIR || '').trim();
+  const railwayVolumeDir = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+  const renderDiskDir = String(process.env.RENDER_DISK_PATH || '').trim();
   const isRenderEnv = Boolean(
     process.env.RENDER ||
       process.env.RENDER_SERVICE_ID ||
       process.env.RENDER_EXTERNAL_URL ||
-      process.env.RENDER_DISK_PATH,
+      renderDiskDir,
   );
-  const isRailwayEnv = Boolean(
-    process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_VOLUME_MOUNT_PATH,
-  );
+  const isRailwayEnv = isRailwayRuntime();
 
   let provider: PersistentVolumeProvider = 'local';
   let mountPath = '/root/VM';
 
-  if (envCustom) {
-    try {
-      fs.mkdirSync(envCustom, { recursive: true });
-      if (isWritableDir(envCustom)) {
-        mountPath = envCustom;
-        provider = isRenderEnv || envCustom.startsWith('/var/data')
-          ? 'render'
-          : isRailwayEnv
-            ? 'railway'
-            : 'render';
-      }
-    } catch {
-      // fall through to auto-detection
-    }
+  if (explicitPersistentDir && tryEnsureWritableDir(explicitPersistentDir)) {
+    mountPath = explicitPersistentDir;
+    provider = isRailwayEnv
+      ? 'railway'
+      : isRenderEnv || explicitPersistentDir.startsWith('/var/data')
+        ? 'render'
+        : 'render';
+  } else if (railwayVolumeDir && tryEnsureWritableDir(railwayVolumeDir)) {
+    mountPath = railwayVolumeDir;
+    provider = 'railway';
+  } else if (renderDiskDir && !isRailwayEnv && tryEnsureWritableDir(renderDiskDir)) {
+    mountPath = renderDiskDir;
+    provider = 'render';
+  } else if (isWritableDir('/data') && !isRenderEnv) {
+    mountPath = '/data';
+    provider = 'railway';
   } else if (isWritableDir('/var/data')) {
     mountPath = '/var/data';
-    provider = 'render';
-  } else if (
-    process.env.RAILWAY_VOLUME_MOUNT_PATH &&
-    isWritableDir(process.env.RAILWAY_VOLUME_MOUNT_PATH)
-  ) {
-    mountPath = process.env.RAILWAY_VOLUME_MOUNT_PATH;
-    provider = 'railway';
+    provider = isRailwayEnv && !process.env.RENDER && !process.env.RENDER_SERVICE_ID
+      ? 'railway'
+      : 'render';
   } else if (isWritableDir('/data')) {
     mountPath = '/data';
-    provider = isRenderEnv ? 'render' : 'railway';
+    provider = isRenderEnv && !isRailwayEnv ? 'render' : 'railway';
   } else {
     mountPath = '/root/VM';
     provider = 'local';
@@ -352,19 +373,35 @@ export function getPersistentStorageStatus(osOverride?: LinuxVmOsId): Persistent
 
   const supabaseReady = isSupabaseConfigured();
   const neonReady = isNeonConfigured();
+  const isRailwayHost = isRailwayRuntime() || paths.provider === 'railway';
+  const railwayReady = paths.provider === 'railway';
   const renderReady = paths.provider === 'render';
+  const diskBackedRamEligible = railwayReady || renderReady;
+
+  const volumeProviderSummary: ExternalProviderSummary = isRailwayHost
+    ? {
+        id: 'railway',
+        label: 'Railway Persistent Volume',
+        kind: 'volume',
+        configured: railwayReady,
+        active: railwayReady,
+        detail: railwayReady
+          ? `Ulangan (${paths.mountPath})`
+          : 'Railway → Service → Volumes orqali /data ulanganda avtomatik faollashadi',
+      }
+    : {
+        id: 'render',
+        label: 'Render Persistent Disk',
+        kind: 'volume',
+        configured: renderReady,
+        active: renderReady,
+        detail: renderReady
+          ? `Ulangan (${paths.mountPath})`
+          : 'render.yaml orqali /var/data disk ulanganda avtomatik faollashadi',
+      };
 
   const providers: ExternalProviderSummary[] = [
-    {
-      id: 'render',
-      label: 'Render Persistent Disk',
-      kind: 'volume',
-      configured: renderReady,
-      active: renderReady,
-      detail: renderReady
-        ? `Ulangan (${paths.mountPath})`
-        : 'render.yaml orqali /var/data disk ulanganda avtomatik faollashadi',
-    },
+    volumeProviderSummary,
     {
       id: 'supabase',
       label: 'Supabase Storage',
@@ -401,6 +438,7 @@ export function getPersistentStorageStatus(osOverride?: LinuxVmOsId): Persistent
     isoDir: paths.isoDir,
     vmDir: paths.vmDir,
     ramBackingPath: paths.ramBackingPath,
+    diskBackedRamEligible,
     totalStorageMb: space.totalStorageMb,
     freeStorageMb: space.freeStorageMb,
     usedStorageMb: space.usedStorageMb,

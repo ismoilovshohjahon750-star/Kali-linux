@@ -27,6 +27,7 @@ import {
 } from '../firebase.ts';
 import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
 import {
+  DEFAULT_LINUX_OS_ID,
   LINUX_OS_PRESETS,
   computeIsoDownloadPercent,
   type LinuxVmOsId,
@@ -49,7 +50,7 @@ interface KaliLocalCandidate {
 }
 
 interface ExternalProviderSummary {
-  id: 'render' | 'supabase' | 'neon' | 'firebase';
+  id: 'railway' | 'render' | 'supabase' | 'neon' | 'firebase';
   label: string;
   kind: 'volume' | 'cloud';
   configured: boolean;
@@ -60,6 +61,7 @@ interface ExternalProviderSummary {
 interface PersistentStoragePayload {
   volumeProvider: 'render' | 'railway' | 'local';
   mountPath: string;
+  diskBackedRamEligible?: boolean;
   totalStorageMb: number;
   freeStorageMb: number;
   usedStorageMb: number;
@@ -264,7 +266,13 @@ export function KaliCloudOffloadModal({
   if (!open) return null;
 
   const storage = status?.persistentStorage;
-  const activeOsId: LinuxVmOsId = 'kali';
+  const activeOsId: LinuxVmOsId =
+    storage?.osId || status?.kaliVm.osId || DEFAULT_LINUX_OS_ID;
+  const activePreset = LINUX_OS_PRESETS[activeOsId] || LINUX_OS_PRESETS[DEFAULT_LINUX_OS_ID];
+  const hasRailwayProvider = Boolean(
+    storage?.volumeProvider === 'railway' || storage?.providers.some((p) => p.id === 'railway'),
+  );
+  const volumeLabelShort = hasRailwayProvider ? 'Railway' : 'Render';
   const activeRamPercent = storage?.ramAllocation.ramPercent ?? 60;
   const activeCloudMeta = storage?.providers.find((p) => p.id === cloudTab);
   const canUseSelectedCloud =
@@ -655,10 +663,10 @@ export function KaliCloudOffloadModal({
             </div>
             <div className="min-w-0">
               <h2 id="cloud-offload-title" className="text-sm font-semibold text-white truncate">
-                Doimiy Xotira va Kali Linux VM Boshqaruvi
+                Doimiy Xotira va {activePreset.shortName} VM Boshqaruvi
               </h2>
               <p className="text-[11px] text-white/60 truncate">
-                Kali Linux 2026.3 · 60% xotira → RAM · Render, Supabase, Neon va Firebase
+                {activePreset.name} · {activeRamPercent}% xotira → RAM · {volumeLabelShort}, Supabase, Neon va Firebase
               </p>
             </div>
           </div>
@@ -709,7 +717,9 @@ export function KaliCloudOffloadModal({
               </div>
               <div className="text-xs font-semibold text-white">
                 {storage
-                  ? `${storage.ramAllocation.allocatedRamMb} MB VM RAM`
+                  ? storage.volumeProvider === 'local'
+                    ? `Avto konteyner RAM`
+                    : `${storage.ramAllocation.allocatedRamMb} MB VM RAM`
                   : 'Yuklanmoqda...'}
               </div>
               <div className="flex items-center gap-1 pt-0.5">
@@ -738,8 +748,8 @@ export function KaliCloudOffloadModal({
                   {storage?.volumeProvider === 'render'
                     ? 'Render Doimiy Disk'
                     : storage?.volumeProvider === 'railway'
-                      ? 'Railway Disk'
-                      : 'Lokal Disk'}
+                      ? 'Railway Doimiy Volume'
+                      : 'Vaqtinchalik Lokal Disk'}
                 </span>
               </div>
               <div className="text-xs font-semibold text-white truncate">
@@ -756,7 +766,7 @@ export function KaliCloudOffloadModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[11px] text-white/55 truncate">
-                    {status?.kaliVm.osName || 'Kali Linux 2026.3'}
+                    {status?.kaliVm.osName || activePreset.name}
                   </div>
                   <div className="text-xs font-semibold text-white truncate">
                     {status?.kaliVm.running
@@ -766,13 +776,13 @@ export function KaliCloudOffloadModal({
                         : status?.kaliVm.downloading
                           ? `Yuklanmoqda · ${computeIsoDownloadPercent(
                               status.kaliVm.partSizeBytes || 0,
-                              status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                              status.kaliVm.expectedIsoBytes || activePreset.expectedBytes,
                               false,
                             )}%`
                           : status?.kaliVm.partSizeBytes
                             ? `To‘xtagan · ${computeIsoDownloadPercent(
                                 status.kaliVm.partSizeBytes,
-                                status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                                status.kaliVm.expectedIsoBytes || activePreset.expectedBytes,
                                 false,
                               )}%`
                             : 'Yuklanmagan (0%)'}
@@ -784,7 +794,7 @@ export function KaliCloudOffloadModal({
                       type="button"
                       onClick={() => void handleDownloadIso()}
                       disabled={optimizing}
-                      aria-label="Kali Linux ISO faylini yuklab qo‘yish"
+                      aria-label={`${activePreset.name} ISO faylini yuklab qo‘yish`}
                       className="px-2 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-[11px] font-medium text-sky-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <Download className="w-3 h-3" strokeWidth={1.75} />
@@ -794,9 +804,9 @@ export function KaliCloudOffloadModal({
                   {!status?.kaliVm.running && (
                     <button
                       type="button"
-                      onClick={() => void handleStartLinuxVm({ osId: 'kali' })}
+                      onClick={() => void handleStartLinuxVm()}
                       disabled={optimizing}
-                      aria-label="Kali Linux VM ni ishga tushirish"
+                      aria-label="Linux VM ni ishga tushirish"
                       className="px-2 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <Play className="w-3 h-3" strokeWidth={1.75} />
@@ -818,7 +828,7 @@ export function KaliCloudOffloadModal({
               {status && !status.kaliVm.isoPresent && (status.kaliVm.downloading || (status.kaliVm.partSizeBytes ?? 0) > 0) && (() => {
                 const pct = computeIsoDownloadPercent(
                   status.kaliVm.partSizeBytes || 0,
-                  status.kaliVm.expectedIsoBytes || LINUX_OS_PRESETS.kali.expectedBytes,
+                  status.kaliVm.expectedIsoBytes || activePreset.expectedBytes,
                   false,
                 );
                 return (
@@ -846,7 +856,7 @@ export function KaliCloudOffloadModal({
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-white/90 flex items-center gap-1.5">
                 <Database className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
-                <span>Doimiy Xotira Provayderlari (Render · Supabase · Neon · Firebase)</span>
+                <span>Doimiy Xotira Provayderlari ({volumeLabelShort} · Supabase · Neon · Firebase)</span>
               </h3>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -899,14 +909,14 @@ export function KaliCloudOffloadModal({
                 className="flex items-center gap-1.5 text-xs font-semibold text-white"
               >
                 <Link2 className="w-3.5 h-3.5 text-sky-300 shrink-0" strokeWidth={1.75} />
-                <span>Tayyor Kali Linux diski (.qcow2 URL, ixtiyoriy)</span>
+                <span>Tayyor {activePreset.shortName} diski (.qcow2 URL, ixtiyoriy)</span>
               </label>
               <span className="text-[11px] text-white/60 shrink-0">
                 {status?.kaliVm.diskPresent
                   ? `Tayyor · ${formatBytesCompact(status.kaliVm.diskSizeBytes || 0)}`
                   : status?.kaliVm.diskDownloading
                     ? 'Yuklanmoqda...'
-                    : 'Kali ISO rejimi'}
+                    : `${activePreset.shortName} ISO rejimi`}
               </span>
             </div>
 
@@ -919,7 +929,7 @@ export function KaliCloudOffloadModal({
                   diskUrlDirtyRef.current = true;
                   setDiskUrlInput(e.target.value);
                 }}
-                placeholder="https://.../kali-disk.qcow2 yoki .qcow2.gz"
+                placeholder={`https://.../${activePreset.id}-disk.qcow2 yoki .qcow2.gz`}
                 className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-950/60 border border-white/15 focus:border-sky-400/60 focus:outline-none text-xs text-white placeholder:text-white/35"
               />
               <div className="flex items-center gap-1.5 shrink-0">
