@@ -172,7 +172,11 @@ class RealLinuxDesktopManager {
     const mem = readMemInfoMb();
     const availRamMb = mem.availableRamMb || mem.totalRamMb || 1024;
     const vmRamMb =
-      availRamMb <= 512 ? 192 : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
+      preset.id === 'corelinux' && availRamMb <= 768
+        ? 128
+        : availRamMb <= 512
+          ? 192
+          : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
     return {
       ...createInitialLinuxStatus(isoProgress.isoReady, osId),
       osId: preset.id,
@@ -226,7 +230,11 @@ class RealLinuxDesktopManager {
     const mem = readMemInfoMb();
     const availRamMb = mem.availableRamMb || mem.totalRamMb || 1024;
     const vmRamMb =
-      availRamMb <= 512 ? 192 : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
+      preset.id === 'corelinux' && availRamMb <= 768
+        ? 128
+        : availRamMb <= 512
+          ? 192
+          : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
     return {
       ...this.status,
       osId: preset.id,
@@ -1289,6 +1297,7 @@ class RealLinuxDesktopManager {
           allocatedRamMb: undefined,
           forceDiskBackedRam: false,
           disableDiskBackedRam: true,
+          maxGuestRamMb: preset.id === 'corelinux' && availRamMb <= 768 ? 128 : preset.maxRamMb,
           osName: preset.windowTitle,
           cpuCount: Math.max(1, Math.min(2, os.cpus().length || 2)),
           ramBackingPath: freshStorage.ramBackingPath,
@@ -1346,8 +1355,8 @@ class RealLinuxDesktopManager {
                   !this.intentionalStop && (Boolean(signal) || (code !== null && code !== 0));
                 const detailMsg =
                   signal === 'SIGKILL'
-                    ? activeOsId !== 'slitaz' && (memInfo.totalRamMb || 0) < 768
-                      ? 'xotira yetishmasligi (OOM / SIGKILL) — bu tizimga kamida 1 GB RAM kerak, SliTaz Linux (58 MB) ga o‘ting'
+                    ? activeOsId !== 'corelinux' && (memInfo.totalRamMb || 0) < 768
+                      ? 'xotira yetishmasligi (OOM / SIGKILL) — Core Linux 15 (18 MB, 128 MB RAM) ga o‘ting'
                       : 'xotira yetishmasligi (OOM / SIGKILL)'
                     : signal
                       ? `signal: ${signal}`

@@ -224,7 +224,7 @@ function collectCandidateFiles(): KaliLocalFileCandidate[] {
 }
 
 const VM_QEMU_REGEX =
-  '^qemu-system-x86_64.*(fossapup|FossaPup|slitaz|SliTaz|zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|fossapup-disk\\.qcow2|slitaz-disk\\.qcow2|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
+  '^qemu-system-x86_64.*(corelinux|Core-current|Core Linux|fossapup|FossaPup|slitaz|SliTaz|zeqvero|ZeqveroOS|alpine|xubuntu|kali-linux|corelinux-disk\\.qcow2|fossapup-disk\\.qcow2|slitaz-disk\\.qcow2|zeqvero-disk\\.qcow2|alpine-disk\\.qcow2|xubuntu-disk\\.qcow2|kali-disk\\.qcow2)';
 const LEGACY_WIN8_QEMU_REGEX =
   '^qemu-system-x86_64.*(antiX|CorePlus|antix-disk\\.qcow2|tinycore-disk\\.qcow2|windows8\\.iso|win8-disk\\.qcow2)';
 
@@ -1009,9 +1009,11 @@ export async function triggerKaliIsoDownloadBackground(
     const reserveBytes =
       preset.id === 'fossapup'
         ? 8 * 1024 * 1024
-        : isoTotalForCheck <= 250 * 1024 * 1024
-          ? 64 * 1024 * 1024
-          : 128 * 1024 * 1024;
+        : isoTotalForCheck <= 30 * 1024 * 1024
+          ? 32 * 1024 * 1024
+          : isoTotalForCheck <= 250 * 1024 * 1024
+            ? 64 * 1024 * 1024
+            : 128 * 1024 * 1024;
     const diskCheck = checkDiskSpaceForIso(
       space.freeStorageMb * 1024 * 1024,
       existingPartBytes,
@@ -1021,10 +1023,10 @@ export async function triggerKaliIsoDownloadBackground(
     if (!diskCheck.ok) {
       const hint =
         preset.id === 'fossapup'
-          ? ' Eski fayllarni tozalang yoki SliTaz Linux 64-bit (58 MB) ga o‘ting.'
+          ? ' Eski fayllarni tozalang yoki Core Linux 15 (18 MB) ga o‘ting.'
           : preset.id === 'xubuntu' || preset.id === 'zeqvero'
-            ? ' FossaPup64 (409 MB) yoki SliTaz Linux (58 MB) ga o‘ting.'
-            : space.totalStorageMb < 200
+            ? ' Core Linux 15 (18 MB) yoki SliTaz Linux (58 MB) ga o‘ting.'
+            : space.totalStorageMb < 100
               ? ' Railway Volume hajmini kamida 500 MB ga oshiring.'
               : ' Keraksiz fayllarni tozalang yoki Volume hajmini oshiring.';
       throw new Error(

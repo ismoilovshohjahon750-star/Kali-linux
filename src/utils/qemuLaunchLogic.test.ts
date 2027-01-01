@@ -25,8 +25,19 @@ import {
   validatePreinstalledDiskUrl,
 } from './qemuLaunchLogic.ts';
 
-test('normalizeLinuxOsId and isLinuxIsoComplete validate fossapup, slitaz, zeqvero, alpine, and xubuntu presets', () => {
-  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), ['fossapup', 'slitaz', 'zeqvero', 'alpine', 'xubuntu', 'kali']);
+test('normalizeLinuxOsId and isLinuxIsoComplete validate corelinux, fossapup, slitaz, zeqvero, alpine, and xubuntu presets', () => {
+  assert.deepEqual(Object.keys(LINUX_OS_PRESETS), [
+    'corelinux',
+    'fossapup',
+    'slitaz',
+    'zeqvero',
+    'alpine',
+    'xubuntu',
+    'kali',
+  ]);
+  assert.equal(normalizeLinuxOsId('corelinux'), 'corelinux');
+  assert.equal(normalizeLinuxOsId('core'), 'corelinux');
+  assert.equal(normalizeLinuxOsId('tinycore'), 'corelinux');
   assert.equal(normalizeLinuxOsId('fossapup'), 'fossapup');
   assert.equal(normalizeLinuxOsId('puppy'), 'fossapup');
   assert.equal(normalizeLinuxOsId('slitaz'), 'slitaz');
@@ -34,7 +45,15 @@ test('normalizeLinuxOsId and isLinuxIsoComplete validate fossapup, slitaz, zeqve
   assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
   assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
   assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
-  assert.equal(normalizeLinuxOsId('unknown'), 'slitaz');
+  assert.equal(normalizeLinuxOsId('unknown'), 'corelinux');
+
+  assert.equal(
+    LINUX_OS_PRESETS.corelinux.isoUrl,
+    'https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/Core-current.iso',
+  );
+  assert.equal(isLinuxIsoComplete(0, 'corelinux'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.corelinux.minValidBytes - 1, 'corelinux'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.corelinux.expectedBytes, 'corelinux'), true);
 
   assert.equal(
     LINUX_OS_PRESETS.fossapup.isoUrl,
@@ -294,6 +313,21 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Xubuntu
   assert.equal(slitazTightHost[1].ramMb, 128);
   assert.equal(slitazTightHost[2].ramMb, 128);
   assert.ok(slitazTightHost[0].args.includes('tcg,tb-size=32'));
+
+  const coreLinuxTightHost = buildQemuLaunchProfiles({
+    isoPath: '/data/iso/Core-current.iso',
+    diskPath: '/data/vm/corelinux-disk.qcow2',
+    bootFlag: 'once=d',
+    availableRamMb: 400,
+    disableDiskBackedRam: true,
+    maxGuestRamMb: 128,
+    osName: 'Core Linux',
+  });
+  assert.equal(coreLinuxTightHost[0].diskBackedRam, false);
+  assert.equal(coreLinuxTightHost[0].ramMb, 128);
+  assert.equal(coreLinuxTightHost[1].ramMb, 96);
+  assert.equal(coreLinuxTightHost[2].ramMb, 64);
+  assert.ok(coreLinuxTightHost[0].args.includes('tcg,tb-size=32'));
 });
 
 test('extractQemuErrorDetail filters benign GTK/DBus warnings and surfaces real QEMU errors', () => {

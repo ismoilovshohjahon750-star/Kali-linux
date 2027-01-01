@@ -118,7 +118,7 @@ test('getPersistentStorageStatus marks ephemeral Railway runtime without volume 
   }
 });
 
-test('getPersistentStorageStatus migrates legacy VM_OS_PRESET=kali and saved kali config to slitaz default', () => {
+test('getPersistentStorageStatus migrates legacy VM_OS_PRESET=kali and saved kali config to corelinux default', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-legacy-os-test-'));
   const vmDir = path.join(tmpDir, 'vm');
   fs.mkdirSync(vmDir, { recursive: true });
@@ -131,7 +131,7 @@ test('getPersistentStorageStatus migrates legacy VM_OS_PRESET=kali and saved kal
 
   try {
     const status = getPersistentStorageStatus();
-    assert.equal(status.osId, 'slitaz');
+    assert.equal(status.osId, 'corelinux');
   } finally {
     if (prevDir === undefined) delete process.env.PERSISTENT_STORAGE_DIR;
     else process.env.PERSISTENT_STORAGE_DIR = prevDir;

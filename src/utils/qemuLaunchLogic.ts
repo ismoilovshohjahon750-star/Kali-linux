@@ -1,6 +1,13 @@
 import { formatBytesCompact } from './kaliOffloadLogic.ts';
 
-export type LinuxVmOsId = 'fossapup' | 'slitaz' | 'zeqvero' | 'alpine' | 'xubuntu' | 'kali';
+export type LinuxVmOsId =
+  | 'corelinux'
+  | 'fossapup'
+  | 'slitaz'
+  | 'zeqvero'
+  | 'alpine'
+  | 'xubuntu'
+  | 'kali';
 
 export interface LinuxVmOsPreset {
   id: LinuxVmOsId;
@@ -20,9 +27,11 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'slitaz';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'corelinux';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
+export const CORELINUX_ISO_URL =
+  'https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/Core-current.iso';
 export const FOSSAPUP_ISO_URL =
   'https://distro.ibiblio.org/puppylinux/puppy-fossa/fossapup64-9.5.iso';
 export const SLITAZ_ISO_URL =
@@ -31,6 +40,24 @@ export const ZEQVERO_ISO_URL =
   'https://github.com/ismoilovshohjahon750-star/iso/releases/download/Iso/ZeqveroOS-0.6-DEMO-20261228.iso';
 
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
+  corelinux: {
+    id: 'corelinux',
+    name: 'Core Linux 15',
+    shortName: 'Core Linux',
+    isoFileName: 'Core-current.iso',
+    diskFileName: 'corelinux-disk.qcow2',
+    isoUrl: CORELINUX_ISO_URL,
+    expectedBytes: 18616320, // 18,616,320 bytes (~17.8 MB)
+    minValidBytes: 16000000,
+    sizeLabel: '18 MB',
+    arch: 'x86',
+    diskSizeGb: 1,
+    minRamMb: 64,
+    maxRamMb: 256,
+    windowTitle: 'Core Linux',
+    description:
+      'Core Linux 15 (eng yengil Linux ISO, ~18 MB, terminal) — 64–128 MB RAM va 503 MB Volume uchun ideal',
+  },
   fossapup: {
     id: 'fossapup',
     name: 'FossaPup64 9.5',
@@ -143,12 +170,13 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
 
 export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
   const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'corelinux' || clean === 'core' || clean === 'tinycore') return 'corelinux';
   if (clean === 'fossapup' || clean === 'puppy') return 'fossapup';
   if (clean === 'slitaz') return 'slitaz';
   if (clean === 'zeqvero') return 'zeqvero';
   if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
   if (clean === 'alpine') return 'alpine';
-  return 'slitaz';
+  return 'corelinux';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {
@@ -195,6 +223,7 @@ export interface QemuLaunchOptions {
   allocatedRamMb?: number;
   forceDiskBackedRam?: boolean;
   disableDiskBackedRam?: boolean;
+  maxGuestRamMb?: number;
   osName?: string;
   cpuCount?: number;
   ramBackingPath?: string;
@@ -630,25 +659,35 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
 
   const isVeryTightHost =
     Number.isFinite(opts.availableRamMb) && opts.availableRamMb > 0 && opts.availableRamMb <= 512;
+  const explicitMaxGuestCap =
+    typeof opts.maxGuestRamMb === 'number' && Number.isFinite(opts.maxGuestRamMb) && opts.maxGuestRamMb >= 64
+      ? Math.floor(opts.maxGuestRamMb)
+      : null;
+  const maxGuestCap = explicitMaxGuestCap ?? 2048;
 
-  const primaryRam = configuredRam
+  const rawPrimaryRam = configuredRam
     ? configuredRam
     : useDiskBacked
       ? 1024
       : isVeryTightHost && opts.disableDiskBackedRam
         ? 192
-        : computeSafeGuestRamMb(opts.availableRamMb, 2048);
+        : computeSafeGuestRamMb(opts.availableRamMb, maxGuestCap);
+  const primaryRam = explicitMaxGuestCap !== null ? Math.min(rawPrimaryRam, explicitMaxGuestCap) : rawPrimaryRam;
   const fallbackRam = configuredRam
     ? Math.max(256, Math.floor((configuredRam * 0.75) / 64) * 64)
     : useDiskBacked
       ? primaryRam
+      : maxGuestCap <= 128
+        ? Math.max(64, Math.min(primaryRam, 96))
+        : isVeryTightHost && opts.disableDiskBackedRam
+          ? 128
+          : Math.max(256, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
+  const minimalRam =
+    maxGuestCap <= 128
+      ? 64
       : isVeryTightHost && opts.disableDiskBackedRam
         ? 128
-        : Math.max(256, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
-  const minimalRam =
-    isVeryTightHost && opts.disableDiskBackedRam
-      ? 128
-      : Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
+        : Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
 
   // Single vCPU and smaller TCG JIT cache on tight containers avoids OOM (SIGKILL) on 512 MB hosts
   const smp = shouldUseDiskBackedRam(opts.availableRamMb)

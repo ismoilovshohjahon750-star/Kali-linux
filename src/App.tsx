@@ -531,7 +531,7 @@ export default function App() {
               type="button"
               onClick={() => setCloudModalOpen(true)}
               aria-label="Doimiy Xotira"
-              title="Doimiy xotira (Railway / Supabase / Neon), RAM boshqaruvi va SliTaz (58 MB) sozlamalari"
+              title="Doimiy xotira (Railway / Supabase / Neon), RAM boshqaruvi va Core Linux 15 (18 MB) sozlamalari"
               className={LIQUID_PILL_BTN}
             >
               <Cloud className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />

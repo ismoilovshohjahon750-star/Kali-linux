@@ -20,16 +20,16 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /usr/share/doc/* /usr/share/man/*
 
 # Keep Docker builds fast (< 1 min) so Render & Railway never hit build timeouts.
-# At runtime, the server downloads SliTaz Linux 64-bit (~58 MB) directly
+# At runtime, the server downloads Core Linux 15 (~18 MB, terminal-only) directly
 # into the mounted persistent disk (/data on Railway, /var/data on Render, or /root/VM)
 # so it runs reliably inside Railway Free Tier (512 MB RAM, 503 MB Volume).
 ARG PREFETCH_LINUX_ISO=0
 
 RUN if [ "$PREFETCH_LINUX_ISO" = "1" ] || [ "$PREFETCH_LINUX_ISO" = "true" ]; then \
       mkdir -p /root/Downloads /root/VM && \
-      URL="https://mirror.slitaz.org/archives/rolling/slitaz-rolling-core64.iso" && \
-      FINAL="/root/Downloads/slitaz-rolling-core64.iso" && \
-      MIN_BYTES=55000000 && \
+      URL="https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/Core-current.iso" && \
+      FINAL="/root/Downloads/Core-current.iso" && \
+      MIN_BYTES=16000000 && \
       PART="${FINAL}.part" && \
       for attempt in $(seq 1 10); do \
         curl --proto =http,https --proto-redir =http,https -fL -C - --retry 5 --retry-delay 2 --connect-timeout 25 --speed-time 60 --speed-limit 2048 -o "$PART" "$URL" || true; \
@@ -56,7 +56,7 @@ EXPOSE 3000
 ENV PORT=3000
 ENV NODE_ENV=production
 ENV NODE_OPTIONS="--max-old-space-size=160"
-ENV VM_OS_PRESET="slitaz"
+ENV VM_OS_PRESET="corelinux"
 ENV RESET_STORAGE_ON_DEPLOY="1"
 ENV AUTO_BOOT_VM="1"
 
