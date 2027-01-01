@@ -20,7 +20,7 @@ export interface LinuxVmOsPreset {
   description: string;
 }
 
-export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'fossapup';
+export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'slitaz';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
 export const FOSSAPUP_ISO_URL =
@@ -148,7 +148,7 @@ export function normalizeLinuxOsId(raw?: string | null): LinuxVmOsId {
   if (clean === 'zeqvero') return 'zeqvero';
   if (clean === 'xubuntu' || clean === 'kali') return 'xubuntu';
   if (clean === 'alpine') return 'alpine';
-  return 'fossapup';
+  return 'slitaz';
 }
 
 export function getLinuxOsPreset(osId?: string | null): LinuxVmOsPreset {
@@ -628,25 +628,37 @@ export function buildQemuLaunchProfiles(opts: QemuLaunchOptions): QemuLaunchProf
       ? Math.floor(opts.allocatedRamMb / 64) * 64
       : null;
 
+  const isVeryTightHost =
+    Number.isFinite(opts.availableRamMb) && opts.availableRamMb > 0 && opts.availableRamMb <= 512;
+
   const primaryRam = configuredRam
     ? configuredRam
     : useDiskBacked
       ? 1024
-      : computeSafeGuestRamMb(opts.availableRamMb, 2048);
+      : isVeryTightHost && opts.disableDiskBackedRam
+        ? 192
+        : computeSafeGuestRamMb(opts.availableRamMb, 2048);
   const fallbackRam = configuredRam
     ? Math.max(256, Math.floor((configuredRam * 0.75) / 64) * 64)
     : useDiskBacked
       ? primaryRam
-      : Math.max(256, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
-  const minimalRam = Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
+      : isVeryTightHost && opts.disableDiskBackedRam
+        ? 128
+        : Math.max(256, Math.min(1536, Math.floor((primaryRam * 0.8) / 64) * 64));
+  const minimalRam =
+    isVeryTightHost && opts.disableDiskBackedRam
+      ? 128
+      : Math.max(256, Math.min(512, computeSafeGuestRamMb(opts.availableRamMb, 512)));
 
-  // Single vCPU on tight TCG containers avoids boot contention and saves host RAM
+  // Single vCPU and smaller TCG JIT cache on tight containers avoids OOM (SIGKILL) on 512 MB hosts
   const smp = shouldUseDiskBackedRam(opts.availableRamMb)
     ? 1
     : Math.max(1, Math.min(2, Math.floor(opts.cpuCount ?? 2)));
-  const tcgAccel = shouldUseDiskBackedRam(opts.availableRamMb)
-    ? 'tcg,tb-size=96'
-    : 'tcg,thread=multi,tb-size=128';
+  const tcgAccel = isVeryTightHost
+    ? 'tcg,tb-size=32'
+    : shouldUseDiskBackedRam(opts.availableRamMb)
+      ? 'tcg,tb-size=48'
+      : 'tcg,thread=multi,tb-size=128';
 
   const cdBootIndex = opts.bootFlag === 'once=d' ? 1 : 2;
   const hdBootIndex = hasIso && opts.bootFlag === 'once=d' ? 2 : 1;

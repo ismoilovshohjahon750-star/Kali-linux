@@ -34,7 +34,7 @@ test('normalizeLinuxOsId and isLinuxIsoComplete validate fossapup, slitaz, zeqve
   assert.equal(normalizeLinuxOsId('alpine'), 'alpine');
   assert.equal(normalizeLinuxOsId('xubuntu'), 'xubuntu');
   assert.equal(normalizeLinuxOsId('kali'), 'xubuntu');
-  assert.equal(normalizeLinuxOsId('unknown'), 'fossapup');
+  assert.equal(normalizeLinuxOsId('unknown'), 'slitaz');
 
   assert.equal(
     LINUX_OS_PRESETS.fossapup.isoUrl,
@@ -280,6 +280,20 @@ test('buildQemuLaunchProfiles uses 60% persistent storage-backed RAM and Xubuntu
   assert.equal(fossaContainerRam[0].diskBackedRam, false);
   assert.equal(fossaContainerRam[0].ramMb, 576);
   assert.ok(!fossaContainerRam[0].args.some((a) => a.includes('memory-backend-file')));
+
+  const slitazTightHost = buildQemuLaunchProfiles({
+    isoPath: '/data/iso/slitaz-rolling-core64.iso',
+    diskPath: '/data/vm/slitaz-disk.qcow2',
+    bootFlag: 'once=d',
+    availableRamMb: 400,
+    disableDiskBackedRam: true,
+    osName: 'SliTaz Linux',
+  });
+  assert.equal(slitazTightHost[0].diskBackedRam, false);
+  assert.equal(slitazTightHost[0].ramMb, 192);
+  assert.equal(slitazTightHost[1].ramMb, 128);
+  assert.equal(slitazTightHost[2].ramMb, 128);
+  assert.ok(slitazTightHost[0].args.includes('tcg,tb-size=32'));
 });
 
 test('extractQemuErrorDetail filters benign GTK/DBus warnings and surfaces real QEMU errors', () => {

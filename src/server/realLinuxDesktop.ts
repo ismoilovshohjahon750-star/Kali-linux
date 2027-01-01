@@ -170,7 +170,9 @@ class RealLinuxDesktopManager {
     const storage = getPersistentStorageStatus(osId);
     const isoProgress = this.readLiveIsoProgress(osId);
     const mem = readMemInfoMb();
-    const vmRamMb = computeSafeGuestRamMb(mem.availableRamMb || mem.totalRamMb || 1024, preset.maxRamMb);
+    const availRamMb = mem.availableRamMb || mem.totalRamMb || 1024;
+    const vmRamMb =
+      availRamMb <= 512 ? 192 : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
     return {
       ...createInitialLinuxStatus(isoProgress.isoReady, osId),
       osId: preset.id,
@@ -222,7 +224,9 @@ class RealLinuxDesktopManager {
         : null;
 
     const mem = readMemInfoMb();
-    const vmRamMb = computeSafeGuestRamMb(mem.availableRamMb || mem.totalRamMb || 1024, preset.maxRamMb);
+    const availRamMb = mem.availableRamMb || mem.totalRamMb || 1024;
+    const vmRamMb =
+      availRamMb <= 512 ? 192 : computeSafeGuestRamMb(availRamMb, preset.maxRamMb);
     return {
       ...this.status,
       osId: preset.id,
@@ -1342,7 +1346,9 @@ class RealLinuxDesktopManager {
                   !this.intentionalStop && (Boolean(signal) || (code !== null && code !== 0));
                 const detailMsg =
                   signal === 'SIGKILL'
-                    ? 'xotira yetishmasligi (OOM / SIGKILL)'
+                    ? activeOsId !== 'slitaz' && (memInfo.totalRamMb || 0) < 768
+                      ? 'xotira yetishmasligi (OOM / SIGKILL) — bu tizimga kamida 1 GB RAM kerak, SliTaz Linux (58 MB) ga o‘ting'
+                      : 'xotira yetishmasligi (OOM / SIGKILL)'
                     : signal
                       ? `signal: ${signal}`
                       : extractQemuErrorDetail(qemuStderr, code);
