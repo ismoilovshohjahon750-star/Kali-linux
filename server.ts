@@ -20,6 +20,7 @@ import {
   purgeNonKaliIsoFiles,
   readKaliFileForOffload,
   removeLocalKaliFile,
+  resetSystemStorageOnDeploy,
   restoreKaliFileFromCloud,
   setCustomPreinstalledDiskUrl,
   stopIsoDownloadProcess,
@@ -1294,48 +1295,61 @@ async function startServer() {
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    const preset = getActiveOsPreset();
-    const storage = getPersistentStorageStatus();
-    console.log(
-      `${preset.name} VM server running on http://0.0.0.0:${PORT} | Persistent: ${storage.volumeProvider} (${storage.mountPath}) | RAM: ${storage.ramAllocation.allocatedRamMb} MB (${storage.ramAllocation.ramPercent}%)`,
-    );
-    realWin10Bridge.setExecutionTarget('linux');
-    cleanTemplateDesktopShell();
-    purgeNonKaliIsoFiles();
+    void (async () => {
+      const resetResult = await resetSystemStorageOnDeploy().catch((err) => {
+        console.error('[Deploy Reset] Storage reset failed:', (err as Error).message);
+        return null;
+      });
+      if (resetResult?.resetPerformed) {
+        console.log(
+          `[Deploy Reset] Cleared ${resetResult.removedEntries} old storage entries (${resetResult.reason}, id=${resetResult.deployId || 'none'}) — writing fresh state.`,
+        );
+      }
 
-    const rawAutoBoot = String(process.env.AUTO_BOOT_VM ?? process.env.AUTO_BOOT_WIN8 ?? '1')
-      .trim()
-      .toLowerCase();
-    const autoBootEnabled = rawAutoBoot !== '0' && rawAutoBoot !== 'false';
-    const isProduction = process.env.NODE_ENV === 'production';
-    const diskCfg = getConfiguredDiskUrl();
+      const preset = getActiveOsPreset();
+      const storage = getPersistentStorageStatus();
+      console.log(
+        `${preset.name} VM server running on http://0.0.0.0:${PORT} | Persistent: ${storage.volumeProvider} (${storage.mountPath}) | RAM: ${storage.ramAllocation.allocatedRamMb} MB (${storage.ramAllocation.ramPercent}%)`,
+      );
+      realWin10Bridge.setExecutionTarget('linux');
+      realLinuxDesktop.notifyStatusChanged();
+      cleanTemplateDesktopShell();
+      purgeNonKaliIsoFiles();
 
-    if (isPreinstalledDiskOnDisk()) {
-      if (autoBootEnabled) {
-        console.log(`[Linux AutoBoot] Pre-installed disk found -> booting ${preset.name}...`);
+      const rawAutoBoot = String(process.env.AUTO_BOOT_VM ?? process.env.AUTO_BOOT_WIN8 ?? '1')
+        .trim()
+        .toLowerCase();
+      const autoBootEnabled = rawAutoBoot !== '0' && rawAutoBoot !== 'false';
+      const isProduction = process.env.NODE_ENV === 'production';
+      const diskCfg = getConfiguredDiskUrl();
+
+      if (isPreinstalledDiskOnDisk()) {
+        if (autoBootEnabled) {
+          console.log(`[Linux AutoBoot] Pre-installed disk found -> booting ${preset.name}...`);
+          void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
+            console.error('[Linux AutoBoot] Startup boot failed:', (err as Error).message);
+          });
+        }
+      } else if (diskCfg.url) {
+        console.log(`[Linux Disk] Pre-fetching disk from ${diskCfg.source} URL...`);
+        void triggerPreinstalledDiskDownloadBackground()
+          .then(() => {
+            if (autoBootEnabled) {
+              void realLinuxDesktop.startIsoInstallAndBoot().catch(() => {});
+            }
+          })
+          .catch((err) => {
+            console.error('[Linux Disk] Background prefetch failed:', (err as Error).message);
+          });
+      } else if (autoBootEnabled && isProduction) {
+        console.log(
+          `[Linux AutoBoot] Starting ${preset.name} with ${storage.ramAllocation.ramPercent}% persistent storage (${storage.ramAllocation.allocatedRamMb} MB) allocated to RAM...`,
+        );
         void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
-          console.error('[Linux AutoBoot] Startup boot failed:', (err as Error).message);
+          console.error('[Linux AutoBoot] Startup failed:', (err as Error).message);
         });
       }
-    } else if (diskCfg.url) {
-      console.log(`[Linux Disk] Pre-fetching disk from ${diskCfg.source} URL...`);
-      void triggerPreinstalledDiskDownloadBackground()
-        .then(() => {
-          if (autoBootEnabled) {
-            void realLinuxDesktop.startIsoInstallAndBoot().catch(() => {});
-          }
-        })
-        .catch((err) => {
-          console.error('[Linux Disk] Background prefetch failed:', (err as Error).message);
-        });
-    } else if (autoBootEnabled && isProduction) {
-      console.log(
-        `[Linux AutoBoot] Starting ${preset.name} with ${storage.ramAllocation.ramPercent}% persistent storage (${storage.ramAllocation.allocatedRamMb} MB) allocated to RAM...`,
-      );
-      void realLinuxDesktop.startIsoInstallAndBoot().catch((err) => {
-        console.error('[Linux AutoBoot] Startup failed:', (err as Error).message);
-      });
-    }
+    })();
   });
 
   let shuttingDown = false;

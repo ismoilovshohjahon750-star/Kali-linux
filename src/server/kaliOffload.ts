@@ -25,6 +25,11 @@ import {
 } from '../utils/qemuLaunchLogic.ts';
 import { formatBytesCompact } from '../utils/kaliOffloadLogic.ts';
 import {
+  clearDirectoryContentsSafe,
+  decideDeployStorageReset,
+  resolveDeployId,
+} from '../utils/deployResetLogic.ts';
+import {
   getPersistentStorageStatus,
   readPersistentStorageConfig,
   readStorageSpaceMb,
@@ -285,6 +290,97 @@ export function purgeNonKaliIsoFiles(): number {
   }
 
   return removedCount;
+}
+
+export interface DeployStorageResetResult {
+  resetPerformed: boolean;
+  reason: string;
+  deployId: string;
+  removedEntries: number;
+}
+
+/**
+ * Automatically clears old VM/ISO storage (disks, partial/old ISOs, RAM backing file,
+ * cached storage-config.json, logs, and temp locks) once on every new deploy so the
+ * server starts cleanly and writes fresh files from the current deployment config.
+ */
+export async function resetSystemStorageOnDeploy(): Promise<DeployStorageResetResult> {
+  const paths = resolvePersistentVolumePaths();
+  const stampPath = path.posix.join(paths.vmDir, '.deploy-stamp');
+  const buildIdPath = path.resolve(process.cwd(), '.deploy-id');
+
+  let buildIdFile = '';
+  try {
+    if (fs.existsSync(buildIdPath)) {
+      buildIdFile = fs.readFileSync(buildIdPath, 'utf8').trim();
+    }
+  } catch {
+    buildIdFile = '';
+  }
+
+  let previousDeployId = '';
+  try {
+    if (fs.existsSync(stampPath)) {
+      previousDeployId = fs.readFileSync(stampPath, 'utf8').trim();
+    }
+  } catch {
+    previousDeployId = '';
+  }
+
+  const currentDeployId = resolveDeployId(process.env, buildIdFile);
+  const decision = decideDeployStorageReset({
+    modeRaw: process.env.RESET_STORAGE_ON_DEPLOY,
+    currentDeployId,
+    previousDeployId,
+  });
+
+  if (!decision.shouldReset) {
+    return {
+      resetPerformed: false,
+      reason: decision.reason,
+      deployId: decision.deployId,
+      removedEntries: 0,
+    };
+  }
+
+  await stopIsoDownloadProcess().catch(() => {});
+  await stopDiskDownloadProcess().catch(() => {});
+  await execFileAsync('pkill', ['-9', '-x', 'qemu-system-x86_64']).catch(() => {});
+
+  const targetDirs = new Set([paths.isoDir, paths.vmDir, '/root/Downloads', '/root/VM']);
+  let removedEntries = 0;
+  for (const dir of targetDirs) {
+    removedEntries += clearDirectoryContentsSafe(dir);
+  }
+
+  for (const tmpLock of [
+    '/tmp/kali-qemu-qmp.sock',
+    '/tmp/.X99-lock',
+    '/tmp/.X11-unix/X99',
+  ]) {
+    try {
+      fs.rmSync(tmpLock, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    fs.mkdirSync(paths.isoDir, { recursive: true });
+    fs.mkdirSync(paths.vmDir, { recursive: true });
+    if (decision.deployId) {
+      fs.writeFileSync(stampPath, `${decision.deployId}\n`, 'utf8');
+    }
+  } catch {
+    // ignore read-only environments
+  }
+
+  return {
+    resetPerformed: true,
+    reason: decision.reason,
+    deployId: decision.deployId,
+    removedEntries,
+  };
 }
 
 export interface ConfiguredDiskUrl {

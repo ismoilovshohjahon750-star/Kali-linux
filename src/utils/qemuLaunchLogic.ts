@@ -24,7 +24,7 @@ export const DEFAULT_LINUX_OS_ID: LinuxVmOsId = 'zeqvero';
 export const DEFAULT_STORAGE_TO_RAM_PERCENT = 60;
 
 export const ZEQVERO_ISO_URL =
-  'https://github.com/ismoilovshohjahon750-star/iso/releases/download/untagged-27e6bcf7ad61b5094e4d/ZeqveroOS-0.6-DEMO-20261228.iso';
+  'https://github.com/ismoilovshohjahon750-star/iso/releases/download/Iso/ZeqveroOS-0.6-DEMO-20261228.iso';
 
 export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
   zeqvero: {
@@ -34,9 +34,9 @@ export const LINUX_OS_PRESETS: Record<LinuxVmOsId, LinuxVmOsPreset> = {
     isoFileName: 'ZeqveroOS-0.6-DEMO-20261228.iso',
     diskFileName: 'zeqvero-disk.qcow2',
     isoUrl: ZEQVERO_ISO_URL,
-    expectedBytes: 0, // Content-Length dynamically saved into .iso.total
-    minValidBytes: 1024 * 1024, // >= 1 MiB once downloaded
-    sizeLabel: 'ISO',
+    expectedBytes: 1182638080, // 1,182,638,080 bytes (~1.1 GB)
+    minValidBytes: 1150000000,
+    sizeLabel: '1.1 GB',
     arch: 'x64',
     diskSizeGb: 10,
     minRamMb: 512,

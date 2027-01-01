@@ -35,11 +35,12 @@ test('normalizeLinuxOsId and isLinuxIsoComplete validate zeqvero, alpine, and xu
 
   assert.equal(
     LINUX_OS_PRESETS.zeqvero.isoUrl,
-    'https://github.com/ismoilovshohjahon750-star/iso/releases/download/untagged-27e6bcf7ad61b5094e4d/ZeqveroOS-0.6-DEMO-20261228.iso',
+    'https://github.com/ismoilovshohjahon750-star/iso/releases/download/Iso/ZeqveroOS-0.6-DEMO-20261228.iso',
   );
   assert.equal(isLinuxIsoComplete(0, 'zeqvero'), false);
-  assert.equal(isLinuxIsoComplete(512 * 1024, 'zeqvero'), false);
-  assert.equal(isLinuxIsoComplete(2 * 1024 * 1024, 'zeqvero'), true);
+  assert.equal(isLinuxIsoComplete(512 * 1024 * 1024, 'zeqvero'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.zeqvero.minValidBytes - 1, 'zeqvero'), false);
+  assert.equal(isLinuxIsoComplete(LINUX_OS_PRESETS.zeqvero.expectedBytes, 'zeqvero'), true);
 
   assert.equal(isLinuxIsoComplete(0, 'xubuntu'), false);
   assert.equal(isLinuxIsoComplete(400 * 1024 * 1024, 'xubuntu'), false);
@@ -290,7 +291,7 @@ test('formatIsoDownloadStageText, computeIsoDownloadPercent, and formatDownloadS
     formatIsoDownloadStageText(Math.round(LINUX_OS_PRESETS.kali.expectedBytes / 2), 'kali'),
     /Xubuntu 24\.04(\.5)? LTS.*50%/,
   );
-  assert.match(formatIsoDownloadStageText(0, 'zeqvero'), /ZeqveroOS 0\.6 DEMO.*ulanmoqda/);
+  assert.match(formatIsoDownloadStageText(0, 'zeqvero'), /ZeqveroOS 0\.6 DEMO.*1\.1 GB.*\(0%\)/);
   assert.match(formatIsoDownloadStageText(10 * 1024 * 1024, 'zeqvero', 0), /ZeqveroOS 0\.6 DEMO.*10\.0 MB/);
   assert.match(formatIsoDownloadStageText(50 * 1024 * 1024, 'zeqvero', 100 * 1024 * 1024), /ZeqveroOS 0\.6 DEMO.*50%/);
 
